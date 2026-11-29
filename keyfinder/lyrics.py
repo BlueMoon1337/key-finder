@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__
+from . import __version__, net
 
 SR = 16000  # what Whisper listens at
 MODEL = os.environ.get("KEYFINDER_WHISPER_MODEL", "large-v3-turbo")
@@ -263,7 +263,7 @@ def search_terms(title: str, artist: str = "") -> list[tuple[str, str]]:
 
 def _get_json(url: str, timeout: float = 8.0):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Lrclib-Client": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as res:  # noqa: S310 - a fixed https host
+    with net.urlopen(req, timeout=timeout) as res:
         return json.loads(res.read().decode("utf-8"))
 
 

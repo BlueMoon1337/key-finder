@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import net
 from .neural import Cancelled, ModelUnavailable, device
 
 SR = 44100
@@ -110,12 +111,7 @@ def status() -> dict:
 
 
 def _ssl_context() -> ssl.SSLContext:
-    try:
-        import certifi
-
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:
-        return ssl.create_default_context()
+    return net.ssl_context()
 
 
 def _fetch(should_stop: Callable[[], bool] | None = None) -> Path:

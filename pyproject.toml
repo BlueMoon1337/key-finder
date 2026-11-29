@@ -16,6 +16,8 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
     "python-multipart>=0.0.9",
+    # Root certificates for the engine's HTTPS downloads (keyfinder/net.py): a frozen engine has none.
+    "certifi",
 ]
 
 [project.optional-dependencies]

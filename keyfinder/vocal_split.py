@@ -22,12 +22,13 @@ import hashlib
 import importlib.util
 import os
 import threading
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 from scipy import ndimage, signal
+
+from . import net
 
 SR = 44100
 
@@ -105,7 +106,7 @@ def _fetch() -> None:
     digest = hashlib.sha256()
     _download["received"] = 0
     try:
-        with urllib.request.urlopen(MODEL["url"], timeout=60) as res, open(partial, "wb") as out:
+        with net.urlopen(MODEL["url"], timeout=60) as res, open(partial, "wb") as out:
             while chunk := res.read(1 << 20):
                 out.write(chunk)
                 digest.update(chunk)

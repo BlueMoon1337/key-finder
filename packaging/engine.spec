@@ -21,7 +21,8 @@ hiddenimports = (
 )
 # Demucs' model definitions (remote/*.yaml, files.txt) and faster-whisper's voice-activity model
 # (assets/silero_vad*.onnx) are read at run time.
-datas = collect_data_files("demucs") + collect_data_files("faster_whisper")
+# certifi: the root certificates the engine's own HTTPS downloads trust (keyfinder/net.py).
+datas = collect_data_files("demucs") + collect_data_files("faster_whisper") + collect_data_files("certifi")
 # CTranslate2's and ONNX Runtime's native libraries (Whisper's inference and its VAD).
 binaries = collect_dynamic_libs("ctranslate2") + collect_dynamic_libs("onnxruntime")
 

@@ -15,6 +15,8 @@ import urllib.request
 from email.message import Message
 from pathlib import Path
 
+from . import net
+
 TIMEOUT = 30
 USER_AGENT = "KeyFinder/0.1"
 STREAMING_HOSTS = ("youtube.com", "youtu.be", "spotify.com", "music.apple.com", "soundcloud.com", "tidal.com")
@@ -79,7 +81,7 @@ def _filename(response, url: str) -> str:
 def download(url: str, dest: Path, max_bytes: int) -> str:
     """Fetch ``url`` into ``dest``; returns a filename for the song."""
     url = check_url(_rewrite_share_link(url))
-    opener = urllib.request.build_opener(_SafeRedirects)
+    opener = urllib.request.build_opener(_SafeRedirects, net.https_handler())
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with opener.open(request, timeout=TIMEOUT) as response:
