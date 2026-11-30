@@ -17,7 +17,7 @@ A practice app for musicians, for macOS and Windows. Add a song and KeyFinder:
 
 ## Using it
 
-**Play** is your library: search it, filter it, sort it by when you added songs, title, artist, BPM or key. Click a song to open it. The **⋯** button (or a right-click) has Open, Edit Info, Download Original, Show in Finder / Explorer and Delete. While a song is loaded, the bar at the bottom plays and pauses it and skips between songs.
+**Play** is your library: search it, filter it, sort it by when you added songs, title, artist, BPM or key. Click a song to open it. The **⋯** button (or a right-click) has Open, Edit Info, Download Original, Show in Finder / Explorer and Delete. **Delete** removes everything KeyFinder made for the song from the library folder: its copy of the file, the stems, the key-shifted renders and the exports. Your original file, and a folder of stems you added, are left where they are. While a song is loaded, the bar at the bottom plays and pauses it and skips between songs.
 
 **+ Add** opens **Add a Song**:
 
@@ -28,6 +28,8 @@ A practice app for musicians, for macOS and Windows. Add a song and KeyFinder:
 | **Music** | Opens in your Music library's media folder, showing songs | Audio files |
 | **Cloud Storage** | A public Google Drive or Dropbox share link, or a direct link to a file. Streaming links (YouTube, Spotify…) won't work. | Same |
 | **Stems** | A song that's already in stems: a MultiTracks.com zip, a folder of stems, or a song folder from Player's library. A Mac's dialog takes zips and folders; on Windows it picks folders, and zips come in through **Import File** (see [Songs in stems](#songs-in-stems)). | A zip of stems |
+
+Each time songs come in, KeyFinder asks how to separate them: the engine (**Best quality**, **Standard** or **Fast**), the stems, and whether to split the choir from the lead and the strings & pads from the rest. Your answer becomes the default. Tick **Don’t ask me again** to use it without asking; **Profile ▸ Ask how to separate** turns the question back on, and while it's off the defaults are set in Profile and in Add a Song. Stem packages (zips, folders) aren't asked about: they're already in stems.
 
 You can also drop files anywhere on the window, open them with KeyFinder from Finder or Explorer, or use **File ▸ Add a Song… (⌘N / Ctrl+N)** and **File ▸ Import File… (⌘O / Ctrl+O)**. Supported files: MP3, WAV, FLAC, M4A, AAC, AIFF, OGG, WMA, MP4, MOV and other video with an audio track.
 

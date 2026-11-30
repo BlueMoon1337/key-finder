@@ -105,6 +105,17 @@ export function Profile() {
             </select>
           </label>
         </div>
+        <div className="extra-stems">
+          <Switch
+            checked={settings.askModel}
+            onChange={(askModel) => updateSettings({ askModel })}
+            label={
+              <span>
+                <b>Ask how to separate</b> <span className="muted">· each time songs are added, choose the engine and stems (else these settings are used)</span>
+              </span>
+            }
+          />
+        </div>
         <ExtraStems />
         {!hasDemucs && (
           <p className="hint">

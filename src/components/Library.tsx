@@ -110,7 +110,7 @@ export function Library() {
       onClick: async () => {
         const ok = await confirmDialog({
           title: `Delete “${s.title}”?`,
-          message: 'Its stems and analysis will be deleted from your library.',
+          message: 'Its stems, analysis and everything else KeyFinder made for it are deleted from the library folder. Your original file isn’t touched.',
           confirmLabel: 'Delete',
           danger: true,
         })

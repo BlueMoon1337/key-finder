@@ -51,8 +51,7 @@ export function AddSongSheet() {
     if (!url.trim()) return
     setBusy(true)
     try {
-      await addUrl(url.trim())
-      close()
+      if (await addUrl(url.trim())) close()
     } catch (e) {
       toast(errorMessage(e), true)
     } finally {
@@ -105,6 +104,9 @@ export function AddSongSheet() {
         </form>
       )}
 
+      {/* While KeyFinder asks how to separate each time (ModelPicker), the choice is made there. */}
+      {!settings.askModel && (
+        <>
       <label className="sheet-option">
         <span>Separate into</span>
         <select value={mode} onChange={(e) => updateSettings({ mode: e.target.value as SeparationMode })}>
@@ -131,6 +133,8 @@ export function AddSongSheet() {
             label="Strings & Pads"
           />
         </div>
+      )}
+        </>
       )}
 
       <footer className="sheet-footer">

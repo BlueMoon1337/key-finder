@@ -32,6 +32,25 @@ from scipy.signal import resample_poly
 from . import analysis, audio, lyrics, neural, package, separation, stems
 
 ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+TRASH_PREFIX = ".deleted-"  # a song being deleted: hidden in Finder, cleared at the next start if need be
+TEMP_PREFIXES = ("upload-", "download-", "import-", "transpose-")  # the server's temporary files
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return time.time()
+
+
+def _remove(path: Path, attempts: int = 5) -> bool:
+    """rmtree, retried: a job finishing a write can put a file back while the tree is removed."""
+    for attempt in range(attempts):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return True
+        time.sleep(0.05 * (attempt + 1))
+    return False
 ORIGINAL = "original"
 MIN_SECONDS = 2
 MASTER = ".flac"  # the lossless copy of each stem (save_stem)
@@ -85,6 +104,7 @@ class JobStore:
         self.inline = inline
         self._lock = threading.RLock()
         self._pool = None if inline else ThreadPoolExecutor(max_workers=workers, thread_name_prefix="keyfinder")
+        self.sweep()
         self._recover()
 
     # ------------------------------------------------------------------ storage
@@ -147,7 +167,43 @@ class JobStore:
         return out
 
     def delete(self, song_id: str) -> None:
-        shutil.rmtree(self.song_dir(song_id))
+        """Remove the song and everything made for it: source, stems, masters, pitch renders, exports.
+
+        The folder is first renamed out of the library (atomic, so the song is gone at once and any
+        job still working on it stops), then removed. Removing can fail part way while a job still
+        has a file open in it, so it is retried, and whatever is left is cleared at the next start.
+        A package read from a folder of stems keeps that folder: it's the user's, not the library's.
+        """
+        folder = self.song_dir(song_id)
+        trash = self.root / f"{TRASH_PREFIX}{song_id}-{uuid.uuid4().hex[:8]}"
+        with self._lock:
+            try:
+                folder.rename(trash)
+            except OSError:  # Windows won't rename a folder with a file open in it: remove it in place
+                (folder / "song.json").unlink(missing_ok=True)  # gone from the library; jobs stop
+                trash = folder
+        _remove(trash)
+
+    def sweep(self, orphan_age: float = 600.0) -> list[str]:
+        """Clear what deleted or abandoned songs left in the library folder; the names removed.
+
+        That is: folders a delete couldn't finish, song folders without a song.json (an import
+        interrupted before it was written, or a delete from before deletes were done this way) once
+        they're ``orphan_age`` seconds old, and the engine's temporary files of the same age.
+        """
+        removed = []
+        now = time.time()
+        for path in list(self.root.iterdir()):
+            old = now - _mtime(path) > orphan_age
+            if path.name.startswith(TRASH_PREFIX) or (
+                    old and path.is_dir() and ID_PATTERN.match(path.name) and not (path / "song.json").exists()):
+                if _remove(path):
+                    removed.append(path.name)
+        for path in list(self.root.parent.iterdir()):
+            if path.is_file() and path.name.startswith(TEMP_PREFIXES) and now - _mtime(path) > orphan_age:
+                path.unlink(missing_ok=True)
+                removed.append(path.name)
+        return removed
 
     def update_info(self, song_id: str, title: str | None = None, artist: str | None = None) -> dict:
         """Rename a song; edited fields are no longer overwritten by file tags."""

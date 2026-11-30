@@ -2,12 +2,13 @@ import { type ReactNode, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { isAsking } from './Ask'
 import { CloseIcon } from './Icons'
+import { isChoosingModel } from './ModelPicker'
 
 /** A centred sheet over a dimmed window, closed by its × button, Escape or a click outside. */
 export function Sheet({ title, onClose, small, children }: { title: string; onClose: () => void; small?: boolean; children: ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isAsking()) {
+      if (e.key === 'Escape' && !isAsking() && !isChoosingModel()) {
         e.stopPropagation()
         onClose()
       }

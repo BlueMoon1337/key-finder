@@ -19,6 +19,7 @@ import {
   uploadFile,
 } from './api'
 import { type EngineInfo, desktop } from './platform'
+import { chooseModel } from './components/ModelPicker'
 import { playback } from './playback'
 import { pcOf } from './keys'
 
@@ -40,6 +41,8 @@ export interface Settings {
   /** New songs: split the vocals into lead and choir; take out strings & pads (both need Demucs). */
   choir: boolean
   strings: boolean
+  /** Ask how to separate each time songs are added (ModelPicker), rather than using the above. */
+  askModel: boolean
 }
 
 export interface Toast {
@@ -78,6 +81,7 @@ const DEFAULT_SETTINGS: Settings = {
   chordView: 'piano',
   choir: false,
   strings: false,
+  askModel: true,
 }
 
 function loadSettings(): Settings {
@@ -214,15 +218,20 @@ export async function loadCapabilities() {
 }
 
 function importOptions(): ImportOptions {
-  const { mode, backend, lyrics } = state.settings
+  return importOptionsFrom(state.settings)
+}
+
+/** What to ask the engine for, from settings (the defaults, or a choice in the model dialog). */
+export function importOptionsFrom(settings: Settings): ImportOptions {
+  const { mode, backend, lyrics } = settings
   const hasDemucs = state.capabilities?.backends.includes('demucs')
   // The fast DSP separator does 2 or 4 stems; ask for 4 when 6 isn't possible.
   if (mode === '6stems' && !hasDemucs) return { mode: '4stems', backend: 'auto', lyrics }
   if ((backend === 'demucs' || backend === 'best') && !hasDemucs) return { mode, backend: 'auto', lyrics }
   if (backend === 'best' && !state.capabilities?.backends.includes('best')) {
-    return { mode, backend: 'auto', lyrics, ...extraStems({ ...state.settings, backend: 'auto' }) }
+    return { mode, backend: 'auto', lyrics, ...extraStems({ ...settings, backend: 'auto' }) }
   }
-  return { mode, backend, lyrics, ...extraStems() }
+  return { mode, backend, lyrics, ...extraStems(settings) }
 }
 
 /** Choir and strings, when they can be done: separating with Demucs or Best quality (and, for the
@@ -239,10 +248,22 @@ function added(count: number, failed: string[]) {
 }
 
 /** Desktop: files picked in a native dialog, dropped on the window, or opened with the app. */
+/** Stems that arrive as a package (a zip, or a folder: no extension) aren't separated, so nothing to ask. */
+const isPackage = (name: string) => /\.zip$/i.test(name) || !/\.[a-z0-9]{1,5}$/i.test(name.split(/[\\/]/).pop() ?? '')
+
+/** How to separate what's being added: asked (the model dialog) unless the user said not to. */
+async function optionsFor(names: string[]): Promise<ImportOptions | null> {
+  if (!state.settings.askModel || names.every(isPackage)) return importOptions()
+  const what = names.length === 1 ? `“${names[0].split(/[\\/]/).pop()}”` : `these ${names.length} songs`
+  return chooseModel(what)
+}
+
 export async function addPaths(paths: string[]) {
   if (!paths.length) return
+  const options = await optionsFor(paths)
+  if (!options) return
   try {
-    const { created, failed } = await importPaths(paths, importOptions())
+    const { created, failed } = await importPaths(paths, options)
     added(
       created.length,
       failed.map((f) => `${f.path.split(/[\\/]/).pop()}: ${f.error}`),
@@ -259,11 +280,13 @@ export async function addFiles(files: File[]) {
     const paths = files.map((f) => desktop!.pathForFile(f)).filter(Boolean)
     if (paths.length) return addPaths(paths)
   }
+  const options = await optionsFor(files.map((f) => f.name))
+  if (!options) return
   let count = 0
   const failed: string[] = []
   for (const file of files) {
     try {
-      await uploadFile(file, importOptions())
+      await uploadFile(file, options)
       count++
     } catch (e) {
       failed.push(`${file.name}: ${errorMessage(e)}`)
@@ -273,9 +296,13 @@ export async function addFiles(files: File[]) {
   added(count, failed)
 }
 
-export async function addUrl(url: string) {
-  await importUrl(url, importOptions())
+/** Adds a song from a link; false when the model dialog was cancelled. */
+export async function addUrl(url: string): Promise<boolean> {
+  const options = state.settings.askModel ? await chooseModel('the song from that link') : importOptions()
+  if (!options) return false
+  await importUrl(url, options)
   added(1, [])
+  return true
 }
 
 export async function removeSong(id: string) {

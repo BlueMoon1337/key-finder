@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AddSongSheet } from './components/AddSongSheet'
 import { AskHost, ContextMenuHost, isAsking } from './components/Ask'
+import { ModelPickerHost, isChoosingModel } from './components/ModelPicker'
 import { Library } from './components/Library'
 import { MiniPlayer } from './components/MiniPlayer'
 import { PlayerView } from './components/PlayerView'
@@ -138,7 +139,7 @@ export function App() {
   // Single-key shortcuts, kept away from text fields and open dialogs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || isAsking() || getState().addOpen) return
+      if (e.metaKey || e.ctrlKey || e.altKey || isAsking() || isChoosingModel() || getState().addOpen) return
       const target = e.target as HTMLElement
       if (target.closest('input, textarea, select, [contenteditable]') && !(e.key === ' ' && (target as HTMLInputElement).type === 'range')) return
       if (e.key === ' ' && target.closest('button')) return
@@ -231,6 +232,7 @@ export function App() {
         </div>
       )}
       <AskHost />
+      <ModelPickerHost />
       <ContextMenuHost />
     </div>
   )

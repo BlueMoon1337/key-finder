@@ -65,6 +65,8 @@ def test_full_flow(client, song_bytes, tmp_path):
 
     assert client.delete(f"/api/songs/{song_id}").status_code == 204
     assert client.get(f"/api/songs/{song_id}").status_code == 404
+    # Nothing of it is left in the library folder: no source, stems, pitch renders or exports.
+    assert list((tmp_path / "songs").iterdir()) == []
 
 
 def test_analysis_only(client, song_bytes):
@@ -197,3 +199,87 @@ def test_summaries_list_the_chords_a_song_uses(client, tmp_path):
     song_id = upload_named(client, path.read_bytes(), "chords.wav").json()["id"]
     summary = next(s for s in client.get("/api/songs").json() if s["id"] == song_id)
     assert {"2:maj", "9:maj", "11:min", "7:maj"} <= set(summary["chords"])  # D A Bm G
+
+
+def test_deleting_leaves_nothing_behind(tmp_path):
+    """A delete that couldn't finish (a job had a file open), an import cut off before its song.json,
+    and the server's temporary files are cleared at the next start; songs and fresh files are kept."""
+    import json
+    import os
+    import time
+
+    from keyfinder.jobs import JobStore
+
+    store = JobStore(tmp_path, inline=True)
+    songs = tmp_path / "songs"
+    kept = songs / ("a" * 32)
+    (kept / "stems").mkdir(parents=True)
+    (kept / "song.json").write_text(json.dumps({"id": kept.name, "status": "ready", "created_at": 0}))
+    half_deleted = songs / (".deleted-" + "b" * 32 + "-1234abcd")
+    (half_deleted / "stems").mkdir(parents=True)
+    (half_deleted / "stems" / "vocals.flac").write_bytes(b"x")
+    orphan = songs / ("c" * 32)
+    (orphan / "stems").mkdir(parents=True)
+    (orphan / "source.wav").write_bytes(b"x")
+    importing = songs / ("d" * 32)  # still being copied in: too new to be an orphan
+    importing.mkdir()
+    stale, fresh = tmp_path / "upload-abc", tmp_path / "download-def"
+    stale.write_bytes(b"x")
+    fresh.write_bytes(b"x")
+    other = tmp_path / "upload notes.txt"  # not the engine's: kept, however old
+    other.write_bytes(b"x")
+    hour_ago = time.time() - 3600
+    for path in (orphan, stale, other):
+        os.utime(path, (hour_ago, hour_ago))
+    store.shutdown()
+
+    JobStore(tmp_path, inline=True)
+    assert sorted(p.name for p in songs.iterdir()) == sorted([kept.name, importing.name])
+    assert not stale.exists() and fresh.exists() and (kept / "song.json").exists()
+
+
+def test_deleting_a_package_folder_song_keeps_the_folder(tmp_path, song_bytes):
+    """A folder of stems is read where it is: deleting the song removes the library's copy only."""
+    folder = tmp_path / "My Stems"
+    folder.mkdir()
+    (folder / "Vocals.wav").write_bytes(song_bytes)
+    (folder / "Drums.wav").write_bytes(song_bytes)
+    token = "t" * 40
+    auth = {"X-KeyFinder-Token": token}
+    with TestClient(create_app(tmp_path / "data", inline=True, token=token)) as c:
+        res = c.post("/api/songs/local", json={"paths": [str(folder)], "mode": "none"}, headers=auth)
+        assert res.status_code == 201 and len(res.json()["created"]) == 1, res.text
+        song = res.json()["created"][0]
+        assert c.get(f"/api/songs/{song['id']}", headers=auth).json()["status"] == "ready"
+        assert c.delete(f"/api/songs/{song['id']}", headers=auth).status_code == 204
+    assert list((tmp_path / "data" / "songs").iterdir()) == []
+    assert sorted(p.name for p in folder.iterdir()) == ["Drums.wav", "Vocals.wav"]
+
+
+def test_deleting_a_song_while_it_is_separated(tmp_path, song_bytes, monkeypatch):
+    """The song goes at once; the separation stops and nothing it was writing is left behind."""
+    import threading
+
+    from keyfinder import jobs
+    from keyfinder.jobs import JobStore
+
+    started, stopped = threading.Event(), threading.Event()
+
+    def slow_separate(source, mode, backend, progress=None, should_stop=None, *args, **kwargs):
+        started.set()
+        while not should_stop():
+            threading.Event().wait(0.02)
+        stopped.set()
+        raise jobs.neural.Cancelled()
+
+    monkeypatch.setattr(jobs.separation, "separate", slow_separate)
+    store = JobStore(tmp_path, workers=1)
+    source = tmp_path / "song.wav"
+    source.write_bytes(song_bytes)
+    song = store.create("song.wav", source, mode="2stems", backend="dsp")
+    assert started.wait(30)
+    store.delete(song["id"])
+    assert store.list() == [] and list((tmp_path / "songs").iterdir()) == []
+    assert stopped.wait(5)
+    store.shutdown()
+    assert list((tmp_path / "songs").iterdir()) == []
