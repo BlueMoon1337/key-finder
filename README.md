@@ -35,6 +35,8 @@ You can also drop files anywhere on the window, open them with KeyFinder from Fi
 
 In the player, **Space** plays and pauses, **← / →** move 5 seconds, **[ / ]** change the key, **L** turns the loop on and off and **M** the metronome. **⌘↑ / ⌘↓** (Ctrl on Windows) change the speed. Drag across the waveform to loop a section.
 
+While a song is processed, its row shows what it's doing, how far along it is, and about how long is left ("62% · about 4 min left · done around 5:53 PM"). The time comes from how long each step took on this computer for earlier songs (remembered in `timings.json` in the library folder, per engine and stems) and from how fast the current step is going; for the very first separation it appears once the separation has started.
+
 **Profile** shows library statistics, the defaults for new songs (how to split them, and the chord detail), the library folder, and updates.
 
 ### Chords

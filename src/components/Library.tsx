@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { type SongSummary, coverUrl, saveFromApi, stemPath } from '../api'
 import { formatTime, keySortValue } from '../music'
 import { desktop, isMac } from '../platform'
+import { formatDoneAt, formatLeft, percent, secondsLeft } from '../progress'
 import { playback } from '../playback'
 import {
   type Filter,
@@ -215,6 +216,30 @@ export function Library() {
   )
 }
 
+/** "52% · about 3 min left · done around 3:42 PM", counting down between the engine's estimates. */
+function TimeLeft({ song: s }: { song: SongSummary }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const left = secondsLeft(s.id, s.eta, s.progress, now)
+  return (
+    <span className="time-left" aria-live="off">
+      <b>{percent(s.progress)}</b>
+      {left === null ? (
+        s.eta === null && <span> · estimating the time…</span>
+      ) : (
+        <span title={`Should be done around ${formatDoneAt(left, now)}`}>
+          {' · '}
+          {formatLeft(left)}
+          {left >= 60 && <span className="done-at"> · done around {formatDoneAt(left, now)}</span>}
+        </span>
+      )}
+    </span>
+  )
+}
+
 function SongRow({ song: s, current, onOpen, menu }: { song: SongSummary; current: boolean; onOpen: () => void; menu: () => MenuEntry[] }) {
   const cover = coverUrl(s)
   const busy = s.status === 'queued' || s.status === 'processing'
@@ -232,7 +257,7 @@ function SongRow({ song: s, current, onOpen, menu }: { song: SongSummary; curren
         <span className="title-text">
           <span className="name">{s.title}</span>
           {busy && (
-            <span className="progress" aria-label={`${Math.round(s.progress * 100)}%`}>
+            <span className="progress" aria-label={percent(s.progress)}>
               <i style={{ width: `${Math.max(4, s.progress * 100)}%` }} />
             </span>
           )}
@@ -243,7 +268,8 @@ function SongRow({ song: s, current, onOpen, menu }: { song: SongSummary; curren
       </span>
       {busy ? (
         <span className="cell stage" role="cell">
-          {s.stage}…
+          <span className="stage-name">{s.stage}…</span>
+          {s.status === 'processing' && <TimeLeft song={s} />}
         </span>
       ) : s.status === 'error' ? (
         <span className="cell error" role="cell" title={s.error ?? ''}>

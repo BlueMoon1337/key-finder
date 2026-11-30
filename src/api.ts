@@ -18,6 +18,8 @@ export interface SongSummary {
   status: SongStatus
   progress: number
   stage: string
+  /** Seconds left while it's processed, as the engine estimates it; null when it can't yet. */
+  eta?: number | null
   error: string | null
   /** Something to know about how it was processed (e.g. Demucs couldn't be downloaded). */
   warning: string | null

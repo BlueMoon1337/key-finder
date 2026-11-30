@@ -417,6 +417,26 @@ code {
 .cell.stage {
   color: var(--muted);
 }
+.cell.stage {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cell.stage .stage-name,
+.cell.stage .time-left {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.time-left {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.time-left b {
+  color: var(--text);
+  font-weight: 600;
+}
 .cell.actions {
   display: flex;
   justify-content: flex-end;
@@ -1378,6 +1398,9 @@ button.destructive {
   }
   .thead span:nth-child(2),
   .song-row .cell:nth-child(2) {
+    display: none;
+  }
+  .time-left .done-at {
     display: none;
   }
   .stats,

@@ -29,11 +29,15 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import resample_poly
 
-from . import analysis, audio, lyrics, neural, package, separation, stems
+from . import analysis, audio, eta, lyrics, neural, package, separation, stems
 
 ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 TRASH_PREFIX = ".deleted-"  # a song being deleted: hidden in Finder, cleared at the next start if need be
 TEMP_PREFIXES = ("upload-", "download-", "import-", "transpose-")  # the server's temporary files
+
+
+def _seconds(value: float | None) -> int | None:
+    return None if value is None else round(value)
 
 
 def _mtime(path: Path) -> float:
@@ -104,6 +108,7 @@ class JobStore:
         self.inline = inline
         self._lock = threading.RLock()
         self._pool = None if inline else ThreadPoolExecutor(max_workers=workers, thread_name_prefix="keyfinder")
+        self.timings = eta.Timings(Path(root) / "timings.json")  # how long each step takes here
         self.sweep()
         self._recover()
 
@@ -147,8 +152,8 @@ class JobStore:
 
     @staticmethod
     def summary(song: dict) -> dict:
-        keep = ("id", "title", "artist", "cover", "status", "progress", "stage", "error", "warning", "created_at",
-                "mode", "backend", "stems", "lyrics_status", "choir", "strings")
+        keep = ("id", "title", "artist", "cover", "status", "progress", "stage", "eta", "error", "warning",
+                "created_at", "mode", "backend", "stems", "lyrics_status", "choir", "strings")
         out = {k: song.get(k) for k in keep}
         result = song.get("analysis") or {}
         if result:
@@ -382,47 +387,65 @@ class JobStore:
             self._pool.submit(self._process, song_id)
         return self.get(song_id)
 
+    @staticmethod
+    def _steps(song: dict, backend: str | None = None) -> tuple[str, str]:
+        """The names a song's separation and the work after it are timed under."""
+        extras = ("+choir" if song.get("choir") else "") + ("+strings" if song.get("strings") else "")
+        return f"separate:{backend or song['backend']}:{song['mode']}{extras}", f"finish:{song['mode']}{extras}"
+
     def _process(self, song_id: str) -> None:
         try:
-            song = self._update(song_id, status="processing", stage="Decoding", progress=0.05)
+            song = self._update(song_id, status="processing", stage="Decoding", progress=0.05, eta=None)
             if song["mode"] == PACKAGE:
                 self._process_package(song_id, song)
                 return
             folder = self.song_dir(song_id)
             source = folder / song["source"]
             stems_dir = folder / "stems"
+            separate, finish = self._steps(song)
+            steps = ["analysis", *([separate] if song["mode"] != "none" else []), finish]
+            est = eta.Estimate(self.timings, steps)
+            est.begin("analysis")
 
-            self._read_metadata(song_id, source)
+            est.audio_seconds = self._read_metadata(song_id, source)
             y = audio.load(source, audio.ANALYSIS_SR)
             if y.size < MIN_SECONDS * audio.ANALYSIS_SR:
                 seconds = y.size / audio.ANALYSIS_SR
                 raise audio.AudioError(f"the audio is only {seconds:.1f} s long; songs need at least {MIN_SECONDS} s")
-            self._update(song_id, stage="Detecting key, tempo and chords", progress=0.15)
+            est.audio_seconds = y.size / audio.ANALYSIS_SR
+            self._update(song_id, stage="Detecting key, tempo and chords", progress=0.15, eta=_seconds(est.remaining()))
             result = analysis.analyze_signal(y, audio.ANALYSIS_SR)
-            self._update(song_id, analysis=result, progress=0.35)
+            self._update(song_id, analysis=result, progress=0.35, eta=_seconds(est.remaining()))
 
             full = audio.load(source, audio.SEPARATION_SR, mono=False)
             save_stem(stems_dir, ORIGINAL, full, audio.SEPARATION_SR)
             stems = [ORIGINAL]
             if song["mode"] != "none":
-                separated, sr = self._separate(song_id, song, source)
-                self._update(song_id, stage="Reading the chords from the stems", progress=0.85)
+                est.begin(separate)
+                separated, sr = self._separate(song_id, song, source, est)
+                est.begin(est.steps[-1])
+                self._update(song_id, stage="Reading the chords from the stems", progress=0.85,
+                             eta=_seconds(est.remaining()))
                 improved = analysis.improve_with_stems(result, separated, sr)
                 if improved is not result:
                     result = improved
                     self._update(song_id, analysis=result)
-                self._update(song_id, stage="Encoding stems", progress=0.87)
-                for name, data in separated.items():
+                for i, (name, data) in enumerate(separated.items()):
+                    self._update(song_id, stage="Encoding stems", progress=round(0.87 + 0.12 * i / len(separated), 3),
+                                 eta=_seconds(est.remaining()))
                     save_stem(stems_dir, name, data, sr)
                     stems.append(name)
-            self._update(song_id, status="ready", stage="Ready", progress=1.0, stems=stems)
+            else:
+                est.begin(finish)
+            est.finish()
+            self._update(song_id, status="ready", stage="Ready", progress=1.0, stems=stems, eta=None)
             self._queue_lyrics(song_id)
         except neural.Cancelled:
             pass  # deleted while separating
         except Exception as exc:  # noqa: BLE001 - report any failure on the song itself
             traceback.print_exc()
             try:
-                self._update(song_id, status="error", stage="Failed", error=str(exc)[:2000])
+                self._update(song_id, status="error", stage="Failed", eta=None, error=str(exc)[:2000])
             except SongNotFound:
                 pass  # deleted while processing
 
@@ -431,7 +454,9 @@ class JobStore:
         folder = self.song_dir(song_id)
         stems_dir = folder / "stems"
         unpacked = folder / "package"
-        self._update(song_id, stage="Reading the stems", progress=0.05)
+        self._update(song_id, stage="Reading the stems", progress=0.05, eta=None)
+        est = eta.Estimate(self.timings, ["unpack"])  # how many stems, and how long, isn't known yet
+        est.begin("unpack")
         source = Path(song["package_folder"]) if song.get("package_folder") else folder / song["source"]
         try:
             pkg = package.unpack(source, unpacked, song["source_name"])
@@ -462,10 +487,14 @@ class JobStore:
             pad = lambda a: np.pad(a, [(0, 0)] * (a.ndim - 1) + [(0, n - a.shape[-1])])  # noqa: E731
             sums[key] = pad(total) + pad(y)
 
+        count = len(pkg["stems"])
+        est.steps = [f"stems:{count}", "package-analysis"]
+        est.replace(f"stems:{count}")  # unpacking isn't remembered: it's mostly the disk
         for i, stem in enumerate(pkg["stems"]):
             self._update(song_id, stage=f"Reading the stems: {stem['name']}",
-                         progress=round(0.08 + 0.5 * i / len(pkg["stems"]), 3))
+                         progress=round(0.08 + 0.5 * i / count, 3), eta=_seconds(est.remaining(i / count)))
             y = audio.load(unpacked / stem["file"], sr, mono=False)
+            est.audio_seconds = est.audio_seconds or y.shape[-1] / sr
             mono = resample_poly(y.mean(axis=0), half, sr).astype(np.float32)
             kind = stem["kind"]
             if kind == "reference" and reference is None:
@@ -496,30 +525,34 @@ class JobStore:
             peak = float(np.abs(mix).max()) if mix.size else 0.0
             save_stem(stems_dir, ORIGINAL, mix * (0.98 / peak if peak > 0.98 else 1.0), sr)
 
-        self._update(song_id, stage="Detecting key, tempo and chords", progress=0.65)
+        est.begin("package-analysis")
+        self._update(song_id, stage="Detecting key, tempo and chords", progress=0.65, eta=_seconds(est.remaining()))
         result = analysis.analyze_package(full, sums["harmonic"], click, half,
                                           key_hint=stems.parse_key(str(pkg.get("key") or "")),
                                           bpm_hint=float(pkg["bpm"]) if pkg.get("bpm") else None)
         warning = None
         if pkg["skipped"]:
             warning = "Left out: " + "; ".join(f"{s['name']} ({s['reason']})" for s in pkg["skipped"])
-        self._update(song_id, status="ready", stage="Ready", progress=1.0, analysis=result,
+        est.finish()
+        self._update(song_id, status="ready", stage="Ready", progress=1.0, analysis=result, eta=None,
                      stems=[ORIGINAL, *ids], stem_names=names, stem_kinds=kinds, warning=warning,
                      package={"named_by": pkg["named_by"], "key": pkg.get("key"), "bpm": pkg.get("bpm")})
         self._queue_lyrics(song_id)
 
-    def _separate(self, song_id: str, song: dict, source: Path):
+    def _separate(self, song_id: str, song: dict, source: Path, est: eta.Estimate | None = None):
         """Separate with the song's backend, reporting progress between 45 % and 85 %."""
+        est = est or eta.Estimate(self.timings, [])
         backend = song["backend"]
         label = {"best": "Best quality (BS-RoFormer and Demucs)", "demucs": "Demucs"}.get(backend, "the fast separator")
         separating = f"Separating stems with {label}"
-        self._update(song_id, stage=separating, progress=0.45)
+        self._update(song_id, stage=separating, progress=0.45, eta=_seconds(est.remaining(0.0)))
         last = [0.0]
         downloading = [False]
 
         def progress(fraction: float) -> None:
             if downloading[0]:  # the model arrived and separation has begun
                 downloading[0] = False
+                est.resume()
                 try:
                     self._update(song_id, stage=separating)
                 except SongNotFound:
@@ -528,7 +561,7 @@ class JobStore:
             if value - last[0] >= 0.01:  # one write per percent is plenty
                 last[0] = value
                 try:
-                    self._update(song_id, progress=round(value, 3))
+                    self._update(song_id, progress=round(value, 3), eta=_seconds(est.remaining(fraction)))
                 except SongNotFound:
                     pass  # deleted: should_stop() ends the separation
 
@@ -537,12 +570,14 @@ class JobStore:
 
         def on_download() -> None:
             downloading[0] = True
+            est.pause()
             what = "the Best quality models" if backend == "best" else "the Demucs model"
-            self._update(song_id, stage=f"Downloading {what} (first time only)")
+            self._update(song_id, stage=f"Downloading {what} (first time only)", eta=None)
 
         def on_choir_download() -> None:
             downloading[0] = True
-            self._update(song_id, stage="Downloading the choir model (first time only)")
+            est.pause()
+            self._update(song_id, stage="Downloading the choir model (first time only)", eta=None)
 
         choir, strings = bool(song.get("choir")), bool(song.get("strings"))
         if choir or strings:
@@ -560,7 +595,8 @@ class JobStore:
             if song.get("requested_backend", "auto") != "auto" or song["mode"] not in separation.DSP_MODES \
                     or choir or strings:
                 raise
-            self._update(song_id, backend="dsp", stage="Separating stems with the fast separator",
+            est.replace(self._steps(song, "dsp")[0])
+            self._update(song_id, backend="dsp", stage="Separating stems with the fast separator", eta=None,
                          warning=f"{exc} The fast separator was used instead.")
             separated = separation.separate(source, song["mode"], "dsp", progress, should_stop)
         if should_stop():
@@ -569,8 +605,9 @@ class JobStore:
             self._update(song_id, separation_notes=notes)
         return separated
 
-    def _read_metadata(self, song_id: str, source: Path) -> None:
-        """Take title/artist from the file's tags and pull out cover art or a video frame."""
+    def _read_metadata(self, song_id: str, source: Path) -> float | None:
+        """Take title/artist from the file's tags and pull out cover art or a video frame; the
+        song's length, when the file says."""
         meta = audio.probe(source)
         song = self.get(song_id)
         fields = {}
@@ -584,6 +621,7 @@ class JobStore:
             fields["cover"] = audio.extract_cover(source, cover, at=min(1.0, meta.get("duration", 0) / 3))
         if fields:
             self._update(song_id, **fields)
+        return meta.get("duration") or None
 
     def _recover(self) -> None:
         """Mark songs interrupted by a restart as failed so they do not spin forever."""
@@ -593,7 +631,7 @@ class JobStore:
             except (SongNotFound, json.JSONDecodeError):
                 continue
             if song["status"] in ("queued", "processing"):
-                self._update(song["id"], status="error", stage="Failed",
+                self._update(song["id"], status="error", stage="Failed", eta=None,
                              error="Processing was interrupted by a server restart; please re-upload.")
             elif song.get("lyrics_status") in ("queued", "working"):
                 self._queue_lyrics(song["id"], force=True)  # the song is fine; find its lyrics again
