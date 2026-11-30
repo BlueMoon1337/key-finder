@@ -63,6 +63,8 @@ finish true "$NOTE"
 `
 
 // Windows. interface: swap app.asar; dir: swap the install folder; installer: keep the folder, then run it.
+// robocopy copies only files that differ in size or time unless told /IS /IT: two versions' files can
+// match in both (written in the same clock tick), and the old one would silently stay.
 export const WINDOWS_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 try { Wait-Process -Id ([int]$env:KF_PID) -Timeout 60 } catch {}
@@ -93,18 +95,18 @@ switch ($env:KF_KIND) {
   }
   'dir' {
     $keep = Join-Path $tmp $env:KF_PREV_PAYLOAD
-    robocopy $env:KF_TARGET $keep /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $env:KF_TARGET $keep /MIR /IS /IT /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { Finish $false "Couldn't keep the current version, so nothing was changed." }
-    robocopy $env:KF_SOURCE $env:KF_TARGET /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $env:KF_SOURCE $env:KF_TARGET /MIR /IS /IT /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) {
-      robocopy $keep $env:KF_TARGET /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+      robocopy $keep $env:KF_TARGET /MIR /IS /IT /NFL /NDL /NJH /NJS /NP | Out-Null
       Finish $false "Couldn't put the previous version in place, so the current one was put back."
     }
     Keep; Finish $true ''
   }
   'installer' {
     $keep = Join-Path $tmp $env:KF_PREV_PAYLOAD
-    robocopy $env:KF_TARGET $keep /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $env:KF_TARGET $keep /MIR /IS /IT /NFL /NDL /NJH /NJS /NP | Out-Null
     $kept = $LASTEXITCODE -lt 8
     $p = Start-Process -FilePath $env:KF_SOURCE -ArgumentList '/S','--updated','--force-run' -PassThru -Wait
     if ($p.ExitCode -ne 0) { Finish $false "The installer stopped (code $($p.ExitCode)); KeyFinder wasn't changed." }

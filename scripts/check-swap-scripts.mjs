@@ -115,6 +115,11 @@ if (win) {
   const kept = path.join(root, 'kept', 'app')
   write(path.join(kept, 'KeyFinder.exe'), 'app 0.9')
   write(path.join(kept, 'resources', 'app.asar'), 'interface 0.9')
+  // The same sizes and times as the installed files: robocopy must copy them all the same.
+  const when = new Date(2026, 0, 1)
+  for (const dir of [install, kept]) {
+    for (const f of ['KeyFinder.exe', path.join('resources', 'app.asar')]) fs.utimesSync(path.join(dir, f), when, when)
+  }
   r = swap({ kind: 'dir', action: 'revert', target: install, source: kept, payload: 'app', version: '0.9', keptVersion: '1.0' })
   check(r?.ok === true, `folder go back reports success (${JSON.stringify(r)})`)
   check(read(path.join(install, 'KeyFinder.exe')) === 'app 0.9', 'the kept app is back in the install folder')
