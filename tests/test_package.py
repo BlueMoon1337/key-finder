@@ -198,3 +198,39 @@ def test_bad_packages_are_clear_errors(client, tmp_path):
     broken = ("broken.zip", b"PK\x03\x04 not a zip", "application/zip")
     song_id = client.post("/api/songs", files={"file": broken}).json()["id"]
     assert "can't read the zip" in client.get(f"/api/songs/{song_id}").json()["error"]
+
+
+def test_a_damaged_stem_is_left_out_not_the_song(tmp_path):
+    """One file that won't decode is skipped with a note; the song is made from the rest, and the
+    unpacked zip doesn't stay behind in the song's folder, whether the song works or not."""
+    from keyfinder.jobs import JobStore
+
+    y = progression(D_MAJOR, bpm=BPM, repeats=2)
+    path = tmp_path / "keys.wav"
+    audio.save(path, np.vstack([y, y]), SR)
+    z = tmp_path / "My Song.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.write(path, "My Song - Keys.wav")
+        zf.writestr("My Song - Bass.wav", b"RIFF\x00\x00\x00\x00WAVEfmt garbage" * 10)
+    store = JobStore(tmp_path / "data", inline=True)
+    song = store.create("My Song.zip", z)
+    assert song["status"] == "ready", song["error"]
+    assert song["stem_names"] == {"keys": "Keys"} and song["warning"] == "Left out: Bass (couldn't be decoded)"
+    folder = tmp_path / "data" / "songs" / song["id"]
+    assert not (folder / "package").exists()
+
+    bad = tmp_path / "Broken.zip"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("Broken - Bass.wav", b"RIFF\x00\x00\x00\x00WAVEfmt garbage" * 10)
+    song = store.create("Broken.zip", bad)
+    assert song["status"] == "error" and song["error"] == "none of its audio files could be decoded: Broken - Bass"
+    assert not (tmp_path / "data" / "songs" / song["id"] / "package").exists()
+
+
+def test_silence_is_said_to_be_silent(tmp_path):
+    from keyfinder.jobs import JobStore
+
+    path = tmp_path / "silence.wav"
+    audio.save(path, np.zeros((2, 10 * SR)), SR)
+    song = JobStore(tmp_path / "data", inline=True).create("silence.wav", path, mode="none")
+    assert song["status"] == "error" and "silent" in song["error"]

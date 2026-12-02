@@ -174,3 +174,32 @@ def test_the_api_finds_edits_and_finds_again(tmp_path, monkeypatch):
         assert client.get(f"/api/songs/{off['id']}").json()["lyrics_status"] == "off"
         caps = client.get("/api/capabilities").json()["lyrics"]
         assert caps["installed"] is True and caps["model"] == lyrics.MODEL
+
+
+@pytest.mark.parametrize("ours, theirs, same", [
+    ("Él", "Cielo Abierto", False),          # a short title inside a longer word
+    ("Yo", "Yo Te Busco", False),            # or as the first of several words: another song
+    ("Ven", "Ven Espíritu Santo", False),
+    ("Goodness of God", "Goodness of God (Live)", True),
+    ("Oceans", "Oceans (Where Feet May Fail)", True),
+    ("Goodness of God", "Goodness Of God Live", True),
+    ("Renuévame", "Renuevame", True),
+    ("주님의 마음", "주님의 마음", True),     # every script, not only Latin letters
+    ("Свет", "Тьма", False),
+])
+def test_titles_match_the_same_song_only(ours, theirs, same):
+    assert (lyrics._similar(theirs, ours) >= 0.6) == same
+
+
+def test_a_short_title_finds_its_own_lyrics(monkeypatch):
+    """LRCLIB's search for "Él" brings back every song with "el" in it; the one called "Él" wins."""
+    records = [
+        {"id": 1, "trackName": "Cielo Abierto", "artistName": "Danilo Montero", "duration": 240.0,
+         "syncedLyrics": "[00:10.00] Cielo abierto"},
+        {"id": 2, "trackName": "Él", "artistName": "Danilo Montero", "duration": 242.0,
+         "syncedLyrics": "[00:10.00] Él es el Señor"},
+    ]
+    record, why = lyrics.lookup("Él", "Danilo Montero", 241.0, fetch=lambda url: records)
+    assert why is None and record["id"] == 2
+    record, why = lyrics.lookup("Él", "Danilo Montero", 241.0, fetch=lambda url: records[:1])
+    assert record is None

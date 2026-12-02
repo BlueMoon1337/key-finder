@@ -22,6 +22,7 @@ import { type EngineInfo, desktop } from './platform'
 import { chooseModel } from './components/ModelPicker'
 import { playback } from './playback'
 import { pcOf } from './keys'
+import { isPackage } from './media'
 
 export type View = 'library' | 'profile' | 'player' | 'chords' | 'keys' | 'circle' | 'transpose'
 export type SortKey = 'added' | 'title' | 'artist' | 'bpm' | 'key'
@@ -247,17 +248,15 @@ function added(count: number, failed: string[]) {
   void refreshLibrary()
 }
 
-/** Desktop: files picked in a native dialog, dropped on the window, or opened with the app. */
-/** Stems that arrive as a package (a zip, or a folder: no extension) aren't separated, so nothing to ask. */
-const isPackage = (name: string) => /\.zip$/i.test(name) || !/\.[a-z0-9]{1,5}$/i.test(name.split(/[\\/]/).pop() ?? '')
-
-/** How to separate what's being added: asked (the model dialog) unless the user said not to. */
+/** How to separate what's being added: asked (the model dialog) unless the user said not to.
+ * Stems (a zip or a folder) aren't separated, so there's nothing to ask about them. */
 async function optionsFor(names: string[]): Promise<ImportOptions | null> {
   if (!state.settings.askModel || names.every(isPackage)) return importOptions()
   const what = names.length === 1 ? `“${names[0].split(/[\\/]/).pop()}”` : `these ${names.length} songs`
   return chooseModel(what)
 }
 
+/** Desktop: files picked in a native dialog, dropped on the window, or opened with the app. */
 export async function addPaths(paths: string[]) {
   if (!paths.length) return
   const options = await optionsFor(paths)

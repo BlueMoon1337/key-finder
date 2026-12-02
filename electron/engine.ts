@@ -109,6 +109,7 @@ export class Engine {
         buffered = buffered.slice(nl + 1)
         if (line.startsWith(READY)) {
           clearTimeout(timer)
+          if (this.child !== child) continue // stopped or replaced while it started
           try {
             const { port, version, api } = JSON.parse(line.slice(READY.length))
             this.port = port
@@ -128,11 +129,15 @@ export class Engine {
     child.stderr.on('data', (chunk: string) => chunk.split('\n').forEach((l) => l.trim() && this.remember(l)))
     child.on('error', (e) => {
       clearTimeout(timer)
+      if (this.child !== child) return
       this.fail(`Couldn’t start the engine (${cmd}): ${e.message}`)
     })
     child.on('exit', (code, signal) => {
       clearTimeout(timer)
-      if (this.child === child) this.child = null
+      // An engine that was stopped or replaced (Restart) has nothing more to say: only the one
+      // running now may report a crash and be started again, or there'd be two on one library.
+      if (this.child !== child) return
+      this.child = null
       this.port = null
       if (this.stopping) return
       // An engine that crashes is started again a few times before giving up.

@@ -36,6 +36,14 @@ TRASH_PREFIX = ".deleted-"  # a song being deleted: hidden in Finder, cleared at
 TEMP_PREFIXES = ("upload-", "download-", "import-", "transpose-")  # the server's temporary files
 
 
+SILENT = 1e-4  # -80 dBFS: below this at its loudest, a recording has nothing to analyse
+
+
+def _check_not_silent(y: np.ndarray) -> None:
+    if not y.size or float(np.max(np.abs(y))) < SILENT:
+        raise audio.AudioError("the audio is silent, so there's no key, tempo or chords to find")
+
+
 def _seconds(value: float | None) -> int | None:
     return None if value is None else round(value)
 
@@ -108,6 +116,12 @@ class JobStore:
         self.inline = inline
         self._lock = threading.RLock()
         self._pool = None if inline else ThreadPoolExecutor(max_workers=workers, thread_name_prefix="keyfinder")
+        # Lyrics have their own worker, so a new song never queues behind minutes of listening to
+        # another song's vocals; they wait while songs are being processed (_lyrics_when_idle).
+        self._lyrics_pool = None if inline else ThreadPoolExecutor(max_workers=1, thread_name_prefix="keyfinder-lyrics")
+        self._busy = 0  # songs queued or being processed
+        self._idle = threading.Condition()
+        self._closing = False
         self.timings = eta.Timings(Path(root) / "timings.json")  # how long each step takes here
         self.sweep()
         self._recover()
@@ -255,7 +269,25 @@ class JobStore:
         if self.inline:
             self._find_lyrics(song_id)
         else:
-            self._pool.submit(self._find_lyrics, song_id)
+            self._lyrics_pool.submit(self._lyrics_when_idle, song_id)
+
+    def _lyrics_when_idle(self, song_id: str) -> None:
+        """Find a song's lyrics once no song is waiting to be processed or being processed: both
+        at once would slow each other down. (One already being found when a song is added carries
+        on alongside it.)"""
+        with self._idle:
+            while self._busy and not self._closing:
+                self._idle.wait(1.0)
+        if not self._closing:
+            self._find_lyrics(song_id)
+
+    def _process_counted(self, song_id: str) -> None:
+        try:
+            self._process(song_id)
+        finally:
+            with self._idle:
+                self._busy -= 1
+                self._idle.notify_all()
 
     def _vocals(self, song: dict):
         """A loader for the vocals Whisper should hear: the lead vocal stem(s), else the whole song."""
@@ -384,7 +416,9 @@ class JobStore:
         if self.inline:
             self._process(song_id)
         else:
-            self._pool.submit(self._process, song_id)
+            with self._idle:
+                self._busy += 1
+            self._pool.submit(self._process_counted, song_id)
         return self.get(song_id)
 
     @staticmethod
@@ -413,6 +447,7 @@ class JobStore:
                 seconds = y.size / audio.ANALYSIS_SR
                 raise audio.AudioError(f"the audio is only {seconds:.1f} s long; songs need at least {MIN_SECONDS} s")
             est.audio_seconds = y.size / audio.ANALYSIS_SR
+            _check_not_silent(y)
             self._update(song_id, stage="Detecting key, tempo and chords", progress=0.15, eta=_seconds(est.remaining()))
             result = analysis.analyze_signal(y, audio.ANALYSIS_SR)
             self._update(song_id, analysis=result, progress=0.35, eta=_seconds(est.remaining()))
@@ -451,9 +486,15 @@ class JobStore:
 
     def _process_package(self, song_id: str, song: dict) -> None:
         """Read a package's stems as they are: no separation, the analysis from the stems."""
+        unpacked = self.song_dir(song_id) / "package"
+        try:
+            self._read_package(song_id, song, unpacked)
+        finally:
+            shutil.rmtree(unpacked, ignore_errors=True)  # the stems are saved by now, or it failed
+
+    def _read_package(self, song_id: str, song: dict, unpacked: Path) -> None:
         folder = self.song_dir(song_id)
         stems_dir = folder / "stems"
-        unpacked = folder / "package"
         self._update(song_id, stage="Reading the stems", progress=0.05, eta=None)
         est = eta.Estimate(self.timings, ["unpack"])  # how many stems, and how long, isn't known yet
         est.begin("unpack")
@@ -493,7 +534,12 @@ class JobStore:
         for i, stem in enumerate(pkg["stems"]):
             self._update(song_id, stage=f"Reading the stems: {stem['name']}",
                          progress=round(0.08 + 0.5 * i / count, 3), eta=_seconds(est.remaining(i / count)))
-            y = audio.load(unpacked / stem["file"], sr, mono=False)
+            try:
+                y = audio.load(unpacked / stem["file"], sr, mono=False)
+            except audio.AudioError:
+                # One damaged file needn't sink the song: it's left out, and the song says so.
+                pkg["skipped"].append({"name": stem["name"], "reason": "couldn't be decoded"})
+                continue
             est.audio_seconds = est.audio_seconds or y.shape[-1] / sr
             mono = resample_poly(y.mean(axis=0), half, sr).astype(np.float32)
             kind = stem["kind"]
@@ -512,11 +558,13 @@ class JobStore:
                 add("full_mono", mono)
             if kind in stems.HARMONIC:
                 add("harmonic", mono)
-        shutil.rmtree(unpacked, ignore_errors=True)
-
         full = sums["full_mono"] if sums["full_mono"] is not None else reference
+        if full is None and not ids and reference is None:
+            raise audio.AudioError("none of its audio files could be decoded: "
+                                   + ", ".join(s["name"] for s in pkg["skipped"]))
         if full is None:
             raise audio.AudioError("it has only a click or guide track, no music to analyse")
+        _check_not_silent(full)
         if full.size < MIN_SECONDS * half:
             seconds = full.size / half
             raise audio.AudioError(f"the audio is only {seconds:.1f} s long; songs need at least {MIN_SECONDS} s")
@@ -637,5 +685,9 @@ class JobStore:
                 self._queue_lyrics(song["id"], force=True)  # the song is fine; find its lyrics again
 
     def shutdown(self) -> None:
-        if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
+        with self._idle:
+            self._closing = True
+            self._idle.notify_all()
+        for pool in (self._pool, self._lyrics_pool):
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)

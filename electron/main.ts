@@ -503,8 +503,12 @@ function registerIpc() {
 /** Songs opened with KeyFinder (Open With, dropping on the Dock icon, the command line on Windows). */
 function openFiles(paths: string[]) {
   const media = new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS, 'zip'])
-  openedFiles.push(...paths.filter((p) => path.isAbsolute(p) && media.has(path.extname(p).slice(1).toLowerCase())))
-  if (win && !win.webContents.isLoading()) flushOpenedFiles()
+  const found = paths.filter((p) => path.isAbsolute(p) && media.has(path.extname(p).slice(1).toLowerCase()))
+  if (!found.length) return
+  openedFiles.push(...found)
+  // On a Mac the app keeps running with its window closed: open one, which takes the files once loaded.
+  if (!win && app.isReady()) createWindow()
+  else if (win && !win.webContents.isLoading()) flushOpenedFiles()
 }
 
 function flushOpenedFiles() {

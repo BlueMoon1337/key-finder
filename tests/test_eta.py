@@ -91,6 +91,26 @@ def test_a_download_isnt_timed(tmp_path):
     assert timings.rate("separate:demucs:4stems") == pytest.approx(12 / 240)
 
 
+def test_a_download_half_way_through_a_step(tmp_path):
+    """The choir model downloads after Demucs has done its part: the separation's clock and its
+    progress carry on from where they were, and the download isn't remembered as separating."""
+    timings = eta.Timings(tmp_path / "t.json")
+    clock = Clock()
+    est = eta.Estimate(timings, ["separate:demucs:4stems+choir"], 240, clock)
+    est.begin("separate:demucs:4stems+choir")
+    clock.now += 120
+    assert est.remaining(0.6) == pytest.approx(80)
+    est.pause()
+    clock.now += 280
+    assert est.remaining(0.6) is None
+    est.resume()
+    clock.now += 5
+    assert est.remaining(0.62) == pytest.approx(125 * 0.38 / 0.62)  # not 5 s * 0.38 / 0.62
+    clock.now += 70
+    est.finish()
+    assert timings.rate("separate:demucs:4stems+choir") * 240 == pytest.approx(195)
+
+
 def test_a_damaged_memory_is_ignored(tmp_path):
     path = tmp_path / "t.json"
     path.write_text("{not json")

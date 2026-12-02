@@ -78,31 +78,44 @@ class Estimate:
         self.clock = clock
         self.step: str | None = None
         self.started = clock()
-        self.paused = False
+        self.paused_at: float | None = None
 
     def begin(self, step: str) -> None:
         """``step`` starts now; the one before it is done (and remembered)."""
         now = self.clock()
-        if self.step is not None and not self.paused and self.audio_seconds:
-            self.timings.learn(self.step, now - self.started, self.audio_seconds)
+        if self.step is not None and self.audio_seconds:
+            self.timings.learn(self.step, self._elapsed(now), self.audio_seconds)
         if step not in self.steps:
             self.steps.append(step)
-        self.step, self.started, self.paused = step, now, False
+        self.step, self.started, self.paused_at = step, now, None
 
     def replace(self, step: str) -> None:
         """The current step turned out to be ``step`` instead (a fallback): start it afresh."""
         if self.step in self.steps:
             self.steps[self.steps.index(self.step)] = step
-        self.step, self.started, self.paused = step, self.clock(), False
+        self.step, self.started, self.paused_at = step, self.clock(), None
+
+    @property
+    def paused(self) -> bool:
+        return self.paused_at is not None
+
+    def _elapsed(self, now: float) -> float:
+        """Time the current step has been working: a pause going on now doesn't count."""
+        return (self.paused_at if self.paused_at is not None else now) - self.started
 
     def pause(self) -> None:
-        """A wait that says nothing about the step's pace (a model downloading): no estimate."""
-        self.paused = True
+        """A wait that says nothing about the step's pace (a model downloading): no estimate, and
+        the time it takes isn't counted as the step's."""
+        if self.paused_at is None:
+            self.paused_at = self.clock()
 
     def resume(self) -> None:
-        """The step proper starts now (the download's done)."""
-        if self.paused:
-            self.paused, self.started = False, self.clock()
+        """The step carries on (the download's done), from where it was: the pause is left out of
+        its time, so a download half way through a step (the choir model, after Demucs) neither
+        restarts its clock nor counts as its work."""
+        if self.paused_at is not None:
+            self.started += self.clock() - self.paused_at
+            self.paused_at = None
 
     def finish(self) -> None:
         self.begin("")  # remembers the last step
@@ -117,7 +130,7 @@ class Estimate:
         it says); None when there's nothing to go on yet."""
         if self.step is None or self.paused:
             return None
-        elapsed = self.clock() - self.started
+        elapsed = self._elapsed(self.clock())
         expected = self._expected(self.step)
         live = None
         if fraction is not None and fraction >= LIVE_MIN_FRACTION and elapsed >= LIVE_MIN_SECONDS:

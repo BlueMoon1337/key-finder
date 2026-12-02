@@ -1,4 +1,5 @@
 import io
+import time
 
 import numpy as np
 import pytest
@@ -283,3 +284,57 @@ def test_deleting_a_song_while_it_is_separated(tmp_path, song_bytes, monkeypatch
     assert stopped.wait(5)
     store.shutdown()
     assert list((tmp_path / "songs").iterdir()) == []
+
+
+def test_new_songs_dont_wait_for_another_songs_lyrics(tmp_path, song_bytes, monkeypatch):
+    """Lyrics have their own worker: a song added while another's vocals are being transcribed is
+    processed straight away, and lyrics wait while songs are being processed."""
+    import threading
+
+    from keyfinder import jobs
+    from keyfinder.jobs import JobStore
+
+    listening, done = threading.Event(), threading.Event()
+    started = []
+
+    def slow_find(title, *args, **kwargs):
+        started.append(title)
+        listening.set()
+        done.wait(30)
+        return {"lines": [], "source": None}
+
+    monkeypatch.setattr(jobs.lyrics, "find", slow_find)
+    store = JobStore(tmp_path, workers=1)
+
+    def add(name):
+        source = tmp_path / name
+        source.write_bytes(song_bytes)
+        return store.create(name, source, mode="none")
+
+    def wait_for(test, seconds=60):
+        deadline = time.time() + seconds
+        while not test():
+            assert time.time() < deadline
+            time.sleep(0.05)
+
+    first = add("First.wav")
+    assert listening.wait(60)  # its lyrics are being found, at length
+    second = add("Second.wav")
+    wait_for(lambda: store.get(second["id"])["status"] == "ready")
+    assert store.get(first["id"])["lyrics_status"] == "working"
+    done.set()
+    wait_for(lambda: len(started) == 2)
+    store.shutdown()
+
+
+def test_exports_at_the_same_time(client, song_bytes, tmp_path):
+    """Several exports of one song at once each get their own file, and none is left behind."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    song_id = upload(client, song_bytes).json()["id"]
+    params = {"format": "wav", "volumes": "vocals:0"}
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: client.get(f"/api/songs/{song_id}/export", params=params), range(4)))
+    assert [r.status_code for r in results] == [200] * 4
+    assert len({r.content for r in results}) == 1 and len(results[0].content) > 1000
+    assert list((tmp_path / "songs" / song_id / "exports").iterdir()) == []

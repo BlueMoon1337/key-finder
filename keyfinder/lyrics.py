@@ -268,18 +268,36 @@ def _get_json(url: str, timeout: float = 8.0):
 
 
 def normalize(text: str) -> str:
-    """For comparing words and titles: lower case, no accents or punctuation."""
+    """For comparing words and titles: lower case, no accents or punctuation, single spaces. Letters
+    of every script are kept (a Korean or Russian title is compared as itself, not as nothing)."""
     text = unicodedata.normalize("NFKD", text.lower())
-    return re.sub(r"[^a-z0-9ñ ]+", "", "".join(c for c in text if not unicodedata.combining(c))).strip()
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^\w\s]+|_", "", text).split())
+
+
+_BRACKETS = re.compile(r"\s*[\(\[][^)\]]*[\)\]]")
+# A title found inside another is the same song only when it's most of it ("Goodness of God" in
+# "Goodness of God Live"); "Yo" isn't "Yo Te Busco".
+CONTAINED_SHARE = 0.75
 
 
 def _similar(a: str, b: str) -> float:
-    a, b = normalize(a), normalize(b)
-    if not a or not b:
-        return 0.0
-    if a in b or b in a:
-        return 1.0
-    return SequenceMatcher(None, a, b).ratio()
+    """How alike two titles are, 0..1: the same once what's in brackets is set aside ("Oceans" and
+    "Oceans (Where Feet May Fail)"), one most of the other as whole words, or by their letters. A
+    short title isn't found in any longer one that happens to contain it ("Él" in "Cielo")."""
+    best = 0.0
+    for x in {normalize(a), normalize(_BRACKETS.sub("", a))}:
+        for y in {normalize(b), normalize(_BRACKETS.sub("", b))}:
+            if not x or not y:
+                continue
+            if x == y:
+                return 1.0
+            short, long = sorted((x, y), key=len)
+            if f" {short} " in f" {long} " and len(short) >= CONTAINED_SHARE * len(long):
+                best = max(best, 1.0)
+            else:
+                best = max(best, SequenceMatcher(None, x, y).ratio())
+    return best
 
 
 def _fits(rec: dict, track: str, duration: float | None) -> bool:

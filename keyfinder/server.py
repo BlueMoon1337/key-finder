@@ -16,6 +16,7 @@ import os
 import shutil
 import tempfile
 import threading
+import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -429,8 +430,12 @@ def create_app(data_dir: str | Path | None = None, inline: bool = False, token: 
         exports.mkdir(exist_ok=True)
         if format == "player":
             # Every stem separately, with a click on the song's beats, for Player (volumes don't apply).
-            dest = exports / f"player-{os.getpid()}-{threading.get_ident()}.zip"
-            player_export.build(song, folder, dest, semitones, speed)
+            dest = exports / f"player-{uuid.uuid4().hex}.zip"  # each export its own file, however they overlap
+            try:
+                player_export.build(song, folder, dest, semitones, speed)
+            except BaseException:
+                dest.unlink(missing_ok=True)
+                raise
             return FileResponse(dest, media_type="application/zip",
                                 filename=player_export.package_name(song, semitones, speed) + ".zip",
                                 background=BackgroundTask(dest.unlink, missing_ok=True))
@@ -444,10 +449,11 @@ def create_app(data_dir: str | Path | None = None, inline: bool = False, token: 
                 levels[name] = float(value)
             except ValueError as exc:
                 raise HTTPException(400, f"bad volume for {name!r}") from exc
-        dest = exports / f"export-{os.getpid()}-{threading.get_ident()}.{format}"
+        dest = exports / f"export-{uuid.uuid4().hex}.{format}"
         try:
             transform.mixdown({s: master_path(folder / "stems", s) for s in parts}, levels, dest, semitones, speed)
         except ValueError as exc:
+            dest.unlink(missing_ok=True)
             raise HTTPException(400, str(exc)) from exc
         suffix = []
         if semitones:
