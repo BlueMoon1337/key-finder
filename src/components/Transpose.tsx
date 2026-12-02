@@ -28,6 +28,7 @@ let entries: Entry[] = []
 let speed = 1
 let format: TransposeFormat = 'mp3'
 let seq = 0
+const GONE = 'This file was put away after a day unused: remove it and add it again.'
 const listeners = new Set<() => void>()
 const changed = () => listeners.forEach((l) => l())
 
@@ -96,8 +97,18 @@ export function Transpose() {
   const t = useTranspose()
   const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState<number | 'all' | null>(null)
-  const [preview, setPreview] = useState<{ key: number; url: string; semitones: number } | null>(null)
+  // The preview is of one file at one key and speed: changing either makes a new one.
+  const [preview, setPreview] = useState<{ key: number; url: string; semitones: number; speed: number } | null>(null)
   const player = useRef<HTMLAudioElement>(null)
+
+  const isPreviewing = (e: Entry) => preview?.key === e.key && preview.semitones === e.semitones && preview.speed === t.speed
+
+  // Leaving the page lets go of the preview's audio.
+  const previewUrl = useRef<string | null>(null)
+  previewUrl.current = preview?.url ?? null
+  useEffect(() => () => {
+    if (previewUrl.current) URL.revokeObjectURL(previewUrl.current)
+  }, [])
 
   const pick = async () => {
     if (desktop) {
@@ -137,17 +148,18 @@ export function Transpose() {
 
   const listen = async (e: Entry) => {
     if (!e.item) return
-    if (preview?.key === e.key && preview.semitones === e.semitones && player.current) {
+    if (isPreviewing(e) && player.current) {
       player.current.paused ? void player.current.play() : player.current.pause()
       return
     }
     setBusy(e.key)
     try {
       const res = await fetch(apiUrl(transposePath(e.item.id, e.semitones, speed, 'mp3')))
+      if (res.status === 404) throw new Error(GONE)
       if (!res.ok) throw new Error(`Couldn’t make the preview (${res.status})`)
       if (preview) URL.revokeObjectURL(preview.url)
       const url = URL.createObjectURL(await res.blob())
-      setPreview({ key: e.key, url, semitones: e.semitones })
+      setPreview({ key: e.key, url, semitones: e.semitones, speed })
       window.setTimeout(() => void player.current?.play(), 50)
     } catch (err) {
       toast(errorMessage(err), true)
@@ -159,7 +171,10 @@ export function Transpose() {
   const remove = (e: Entry) => {
     entries = entries.filter((x) => x.key !== e.key)
     changed()
-    if (preview?.key === e.key) setPreview(null)
+    if (preview?.key === e.key) {
+      URL.revokeObjectURL(preview.url)
+      setPreview(null)
+    }
     if (e.item) void deleteTranspose(e.item.id).catch(() => {})
   }
 
@@ -243,7 +258,7 @@ export function Transpose() {
                     </div>
                     <div className="row transpose-actions">
                       <button className="text-btn" disabled={busy !== null} onClick={() => void listen(e)}>
-                        {busy === e.key ? 'Rendering…' : preview?.key === e.key && preview.semitones === e.semitones ? 'Play / Pause' : 'Listen'}
+                        {busy === e.key ? 'Rendering…' : isPreviewing(e) ? 'Play / Pause' : 'Listen'}
                       </button>
                       <button className="pill-btn" disabled={busy !== null} onClick={() => void save(e)}>
                         Save…

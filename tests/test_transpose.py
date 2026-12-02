@@ -88,3 +88,33 @@ def test_a_short_file_is_refused(tmp_path):
     audio.save(path, np.zeros(SR // 2), SR)
     with pytest.raises(audio.AudioError, match="shorter than 2 seconds"):
         Transposer(tmp_path).add(path.name, _copy(path, tmp_path / "b.wav"))
+
+
+def test_a_silent_file_is_refused(tmp_path):
+    """No key to find in silence: say so rather than make one up."""
+    path = tmp_path / "quiet.wav"
+    audio.save(path, np.zeros(SR * 5), SR)
+    with pytest.raises(audio.AudioError, match="silent"):
+        Transposer(tmp_path).add(path.name, _copy(path, tmp_path / "q.wav"))
+    assert not any((tmp_path / "transpose").iterdir())
+
+
+def test_a_file_in_use_is_kept(tmp_path, song):
+    """The day a file is kept for counts from when it was last used, not from when it was added."""
+    t = Transposer(tmp_path)
+    item = t.add(song.name, _copy(song, tmp_path / "a.wav"))
+    stale = time.time() - KEEP_SECONDS + 60
+    os.utime(t.root / item["id"], (stale, stale))
+    t.get(item["id"])  # looked at a minute before it would have gone
+    t.cleanup()
+    assert (t.root / item["id"]).exists()
+    assert (t.root / item["id"]).stat().st_mtime > time.time() - 60
+
+
+def test_flat_keys_are_named_with_flat_signs(tmp_path, song):
+    with TestClient(create_app(tmp_path / "data", inline=True)) as client:
+        info = client.post("/api/transpose", files={"file": (song.name, song.read_bytes(), "audio/wav")}).json()
+        res = client.get(f"/api/transpose/{info['id']}/render", params={"semitones": -4, "format": "wav"})
+        assert quote("Mi Canción (B♭ major).wav") in res.headers["content-disposition"]
+        res = client.get(f"/api/transpose/{info['id']}/render", params={"semitones": 4, "format": "wav"})
+        assert quote("Mi Canción (F♯ major).wav") in res.headers["content-disposition"]

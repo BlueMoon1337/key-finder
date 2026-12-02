@@ -246,7 +246,7 @@ function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: 
       if (nextRef.current) nextRef.current.textContent = next ? chordLabel(next, semitones, flatsAt(next.start)) : '–'
     }
     const b = beatIndexAt(a.beats, t)
-    const pos = beatInBar(a.beats, a.downbeats, t)
+    const pos = beatInBar(a.beats, a.downbeats, t, a.beats_per_bar || 4)
     const fresh = b >= 0 && t - a.beats[b] < 0.15 && playback.state.playing
     dotsRef.current?.querySelectorAll('i').forEach((dot, n) => dot.classList.toggle('on', fresh && n === pos))
     draw(t)
@@ -310,10 +310,9 @@ function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: 
           </span>
         </div>
         <div className="beat-dots" ref={dotsRef} aria-hidden>
-          <i className="down" />
-          <i />
-          <i />
-          <i />
+          {Array.from({ length: a.beats_per_bar || 4 }, (_, n) => (
+            <i key={n} className={n === 0 ? 'down' : undefined} />
+          ))}
         </div>
       </div>
 

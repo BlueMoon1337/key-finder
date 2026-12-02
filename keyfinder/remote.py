@@ -7,6 +7,7 @@ importer from reaching services on the host's private network.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import re
 import socket
@@ -38,8 +39,16 @@ def _rewrite_share_link(url: str) -> str:
         match = re.search(r"/file/d/([^/]+)", parts.path)
         file_id = match.group(1) if match else dict(urllib.parse.parse_qsl(parts.query)).get("id")
         if file_id:
-            return f"https://drive.google.com/uc?export=download&id={urllib.parse.quote(file_id)}"
+            # Google's download host, with the "can't scan this for viruses" step (files over about
+            # 100 MB) already confirmed: the old drive.google.com/uc link answers those with a page.
+            return ("https://drive.usercontent.google.com/download?"
+                    + urllib.parse.urlencode({"id": file_id, "export": "download", "confirm": "t"}))
     return url
+
+
+def _check_address(address: str) -> None:
+    if not ipaddress.ip_address(address.split("%")[0]).is_global:
+        raise UrlImportError("links to private or local network addresses are not allowed")
 
 
 def check_url(url: str) -> str:
@@ -54,10 +63,45 @@ def check_url(url: str) -> str:
     except socket.gaierror as exc:
         raise UrlImportError(f"could not resolve {host}") from exc
     for info in infos:
-        address = ipaddress.ip_address(info[4][0])
-        if not address.is_global:
-            raise UrlImportError("links to private or local network addresses are not allowed")
+        _check_address(info[4][0])
     return url.strip()
+
+
+def _public_connection(address, *args, **kwargs) -> socket.socket:
+    """``socket.create_connection``, refusing a private address. The name was checked when the link
+    was, but it's looked up again to connect, and a name can answer differently the second time (a
+    public address, then a private one): the address actually connected to is what counts."""
+    sock = socket.create_connection(address, *args, **kwargs)
+    try:
+        _check_address(sock.getpeername()[0])
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def _direct(connection_class):
+    def connect(host, **kwargs):
+        connection = connection_class(host, **kwargs)
+        connection._create_connection = _public_connection
+        return connection
+
+    return connect
+
+
+# Through a proxy the connection is to the proxy (which may well be on the local network), and the
+# proxy looks the name up itself; only a direct connection is checked.
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        direct = not req.has_proxy()
+        return self.do_open(_direct(http.client.HTTPConnection) if direct else http.client.HTTPConnection, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        direct = req._tunnel_host is None
+        return self.do_open(_direct(http.client.HTTPSConnection) if direct else http.client.HTTPSConnection,
+                            req, context=self._context)
 
 
 class _SafeRedirects(urllib.request.HTTPRedirectHandler):
@@ -81,7 +125,8 @@ def _filename(response, url: str) -> str:
 def download(url: str, dest: Path, max_bytes: int) -> str:
     """Fetch ``url`` into ``dest``; returns a filename for the song."""
     url = check_url(_rewrite_share_link(url))
-    opener = urllib.request.build_opener(_SafeRedirects, net.https_handler())
+    opener = urllib.request.build_opener(_SafeRedirects, _PublicHTTPHandler(),
+                                         _PublicHTTPSHandler(context=net.ssl_context()))
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with opener.open(request, timeout=TIMEOUT) as response:

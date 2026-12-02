@@ -118,7 +118,13 @@ interface GitHubResponse {
   status: number
   headers: Record<string, string | string[]>
   body: Readable
+  /** Gives up on the request (a stalled download). */
+  abort: () => void
 }
+
+// A request with no answer, or a download with no data, for this long has stalled (a dropped
+// connection can leave one waiting for good): it stops with an error rather than hang.
+export const STALL_MS = 60_000
 
 const readAll = async (body: Readable) => {
   const chunks: Buffer[] = []
@@ -130,12 +136,23 @@ const readAll = async (body: Readable) => {
 function request(url: string, headers: Record<string, string>): Promise<GitHubResponse | { redirect: string }> {
   return new Promise((resolve, reject) => {
     const req = net.request({ url, redirect: 'manual', headers })
+    const timer = setTimeout(() => {
+      req.abort()
+      reject(new Error('GitHub didn’t answer. Check the internet connection and try again.'))
+    }, STALL_MS)
     req.on('redirect', (_status, _method, redirectUrl) => {
+      clearTimeout(timer)
       req.abort()
       resolve({ redirect: redirectUrl })
     })
-    req.on('response', (res) => resolve({ status: res.statusCode, headers: res.headers, body: res as unknown as Readable }))
-    req.on('error', reject)
+    req.on('response', (res) => {
+      clearTimeout(timer)
+      resolve({ status: res.statusCode, headers: res.headers, body: res as unknown as Readable, abort: () => req.abort() })
+    })
+    req.on('error', (e) => {
+      clearTimeout(timer)
+      reject(e)
+    })
     req.end()
   })
 }
@@ -264,13 +281,17 @@ export async function check(): Promise<Found | null> {
 /** Downloads to the updates folder, hashing as it goes. */
 async function download(asset: Asset, token: string | null, file: string, onProgress: (received: number, total: number | null) => void) {
   const res = await github(asset.url, token, 'application/octet-stream')
-  if (res.status !== 200) throw new Error(`Couldn’t download the update (${res.status}).`)
+  if (res.status !== 200) {
+    res.abort()
+    throw new Error(`Couldn’t download the update (${res.status}).`)
+  }
   const total = Number(res.headers['content-length']) || null
   const hash = createHash('sha512')
   let received = 0
   let lastReport = 0
   const meter = new Transform({
     transform(chunk: Buffer, _enc, done) {
+      stall.refresh()
       hash.update(chunk)
       received += chunk.length
       const now = Date.now()
@@ -281,7 +302,15 @@ async function download(asset: Asset, token: string | null, file: string, onProg
       done(null, chunk)
     },
   })
-  await pipeline(res.body, meter, fs.createWriteStream(file))
+  const stall = setTimeout(() => {
+    res.abort()
+    meter.destroy(new Error('The download stopped. Check the internet connection and try again.'))
+  }, STALL_MS)
+  try {
+    await pipeline(res.body, meter, fs.createWriteStream(file))
+  } finally {
+    clearTimeout(stall)
+  }
   onProgress(received, total)
   return hash.digest('hex')
 }

@@ -170,7 +170,7 @@ def analyze_package(full: np.ndarray, harmonic: np.ndarray | None, click: np.nda
     first = key.with_key(detected, *key_hint) if key_hint else detected
     refined, sections, levels = settle_key(pitch, sr, rhythm["beats"], first, full.size / sr, known=bool(key_hint))
     if not click_bars:
-        rhythm["downbeats"] = downbeats_from_chords(rhythm["beats"], levels["basic"], rhythm["downbeats"])
+        rhythm["downbeats"] = downbeats_from_chords(rhythm["beats"], levels["basic"], rhythm["downbeats"], per_bar)
     result = {
         "duration": round(full.size / sr, 3),
         "tuning_cents": round(100.0 * pitch["tuning"], 1),
@@ -211,10 +211,13 @@ def scale_tempo(result: dict, factor: float) -> dict:
         raise ValueError("tempo can only be doubled or halved")
     if len(new) < 2:
         return result
+    # Bars keep their number of beats (3/4 stays 3/4): the beats were counted at the wrong speed,
+    # not the bars.
+    per_bar = int(result.get("beats_per_bar") or 4)
     times = np.asarray(new)
     first = int(np.argmin(np.abs(times - result["downbeats"][0]))) if result["downbeats"] else 0
-    current = [round(float(t), 3) for t in times[first % 4::4]]
-    downbeats = downbeats_from_chords(new, result["chords"]["basic"], current)
+    current = [round(float(t), 3) for t in times[first % per_bar::per_bar]]
+    downbeats = downbeats_from_chords(new, result["chords"]["basic"], current, per_bar)
     sections = [{**s, "bpm": round(s["bpm"] * factor, 1)} for s in result.get("tempo_sections") or []]
     return {**result, "beats": new, "downbeats": downbeats, "bpm": round(result["bpm"] * factor, 1),
             "tempo_sections": sections}
@@ -230,7 +233,8 @@ def improve_with_stems(result: dict, stems: dict[str, np.ndarray], sr: int) -> d
         return result
     pitch = features.pitch_features(harmonic, audio.ANALYSIS_SR, result["tuning_cents"] / 100.0)
     refined, sections, levels = settle_key(pitch, audio.ANALYSIS_SR, result["beats"], result["key"], result["duration"])
-    downbeats = downbeats_from_chords(result["beats"], levels["basic"], result["downbeats"])
+    downbeats = downbeats_from_chords(result["beats"], levels["basic"], result["downbeats"],
+                                      int(result.get("beats_per_bar") or 4))
     return {**result, "key": refined, "key_sections": sections, "chords": levels, "downbeats": downbeats}
 
 

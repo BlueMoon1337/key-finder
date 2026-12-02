@@ -342,7 +342,9 @@ def create_app(data_dir: str | Path | None = None, inline: bool = False, token: 
         except (ValueError, audio.AudioError) as exc:
             raise HTTPException(400, str(exc)) from exc
         k = info["key"]
-        parts = [key.key_name((k["tonic"] + semitones) % 12, k["mode"]).replace("#", "♯")]
+        # Sharps and flats both in their proper signs: "F♯ minor", "B♭ major".
+        tonic, _, mode = key.key_name((k["tonic"] + semitones) % 12, k["mode"]).partition(" ")
+        parts = [f"{tonic[0]}{tonic[1:].replace('#', '♯').replace('b', '♭')} {mode}"]
         if speed != 1.0:
             parts.append(f"{round(speed * 100)}%")
         name = f"{info['name']} ({', '.join(parts)}).{format}"

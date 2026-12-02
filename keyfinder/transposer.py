@@ -2,12 +2,13 @@
 
 A file to transpose isn't added to the library: it's kept in ``<data>/transpose/<id>/`` with
 what KeyFinder found in it (its key, keys and tempo, from the same analysis songs get, without
-the stems), rendered on request at any pitch and speed, and removed after a day.
+the stems), rendered on request at any pitch and speed, and removed after a day unused.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
@@ -34,7 +35,12 @@ class Transposer:
     def _dir(self, item_id: str) -> Path:
         if not ID.match(item_id) or not (self.root / item_id / "info.json").exists():
             raise NotFound(item_id)
-        return self.root / item_id
+        folder = self.root / item_id
+        try:
+            os.utime(folder)  # in use: the day it's kept for starts again
+        except OSError:
+            pass
+        return folder
 
     def get(self, item_id: str) -> dict:
         return json.loads((self._dir(item_id) / "info.json").read_text())
@@ -52,6 +58,7 @@ class Transposer:
             y = audio.load(source, audio.ANALYSIS_SR)
             if y.size < 2 * audio.ANALYSIS_SR:
                 raise audio.AudioError("the audio is shorter than 2 seconds")
+            audio.check_not_silent(y)
             result = analysis.analyze_signal(y, audio.ANALYSIS_SR)
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
@@ -88,7 +95,7 @@ class Transposer:
         shutil.rmtree(self._dir(item_id), ignore_errors=True)
 
     def cleanup(self) -> None:
-        """Forget files added more than a day ago."""
+        """Forget files nobody has used for a day."""
         cutoff = time.time() - KEEP_SECONDS
         for folder in self.root.iterdir():
             try:

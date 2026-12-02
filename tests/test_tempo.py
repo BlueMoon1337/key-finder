@@ -208,3 +208,20 @@ def test_a_hi_hat_pattern_does_not_set_the_tempo():
     result = rhythm_of(y)
     assert len(result["tempo_sections"]) == 1
     assert any(result["bpm"] == pytest.approx(126 * k, rel=0.02) for k in (0.5, 1, 2))
+
+
+@pytest.mark.parametrize("factor", [2, 0.5])
+def test_doubling_or_halving_keeps_three_four_time(factor):
+    """A waltz counted at the wrong speed is still a waltz: its bars keep three beats."""
+    from keyfinder import analysis
+
+    beats = [round(0.5 + 0.5 * i, 3) for i in range(48)]
+    bars = beats[::3]
+    roots = [0, 5, 7, 0]
+    chords = [{"start": t, "end": t + 1.5, "root": roots[i % 4], "quality": "maj"} for i, t in enumerate(bars)]
+    result = {"beats": beats, "downbeats": bars, "bpm": 120.0, "beats_per_bar": 3,
+              "chords": {"basic": chords}, "tempo_sections": []}
+    scaled = analysis.scale_tempo(result, factor)
+    gaps = {round(b - a, 3) for a, b in zip(scaled["downbeats"], scaled["downbeats"][1:], strict=False)}
+    beat = 0.25 if factor == 2 else 1.0
+    assert gaps == {3 * beat}

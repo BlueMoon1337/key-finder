@@ -28,8 +28,20 @@ ENCODERS = {
 }
 
 
+# Damaged packets skipped before a file counts as unreadable (and never more than the good ones).
+MAX_BAD_PACKETS = 50
+
+
 class AudioError(RuntimeError):
     pass
+
+
+SILENT = 1e-4  # -80 dBFS: below this at its loudest, a recording has nothing to analyse
+
+
+def check_not_silent(y: np.ndarray) -> None:
+    if not y.size or float(np.max(np.abs(y))) < SILENT:
+        raise AudioError("the audio is silent, so there's no key, tempo or chords to find")
 
 
 def _layout(channels: int) -> str:
@@ -42,15 +54,32 @@ def load(path: str | Path, sr: int = ANALYSIS_SR, mono: bool = True) -> np.ndarr
     Returns shape ``(n,)`` when ``mono`` else ``(2, n)``.
     """
     channels = 1 if mono else 2
+    parts: list[np.ndarray] = []
+    bad = 0
     try:
         with av.open(str(path)) as container:
             if not container.streams.audio:
                 raise AudioError(f"{Path(path).name} has no audio track")
             stream = container.streams.audio[0]
             resampler = av.AudioResampler(format="fltp", layout=_layout(channels), rate=sr)
-            parts = []
-            for frame in container.decode(stream):
-                parts.extend(f.to_ndarray() for f in resampler.resample(frame))
+            # Packet by packet, so a damaged stretch (a bad frame, a download cut short) is skipped
+            # as players skip it, rather than losing the whole song; only a file that's mostly
+            # damage is given up on.
+            try:
+                for packet in container.demux(stream):
+                    try:
+                        frames = packet.decode()
+                    except av.error.InvalidDataError:
+                        bad += 1
+                        if bad > MAX_BAD_PACKETS and bad > len(parts):
+                            raise
+                        continue
+                    for frame in frames:
+                        parts.extend(f.to_ndarray() for f in resampler.resample(frame))
+            except av.error.InvalidDataError:
+                if not parts or bad > len(parts):
+                    raise  # mostly damage, or nothing readable before it
+                # The container itself breaks off (a download cut short): keep what came before.
             parts.extend(f.to_ndarray() for f in resampler.resample(None))
     except av.error.FFmpegError as exc:
         raise AudioError(f"could not decode {Path(path).name}: {exc}") from exc

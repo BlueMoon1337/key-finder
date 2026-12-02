@@ -36,12 +36,6 @@ TRASH_PREFIX = ".deleted-"  # a song being deleted: hidden in Finder, cleared at
 TEMP_PREFIXES = ("upload-", "download-", "import-", "transpose-")  # the server's temporary files
 
 
-SILENT = 1e-4  # -80 dBFS: below this at its loudest, a recording has nothing to analyse
-
-
-def _check_not_silent(y: np.ndarray) -> None:
-    if not y.size or float(np.max(np.abs(y))) < SILENT:
-        raise audio.AudioError("the audio is silent, so there's no key, tempo or chords to find")
 
 
 def _seconds(value: float | None) -> int | None:
@@ -447,7 +441,7 @@ class JobStore:
                 seconds = y.size / audio.ANALYSIS_SR
                 raise audio.AudioError(f"the audio is only {seconds:.1f} s long; songs need at least {MIN_SECONDS} s")
             est.audio_seconds = y.size / audio.ANALYSIS_SR
-            _check_not_silent(y)
+            audio.check_not_silent(y)
             self._update(song_id, stage="Detecting key, tempo and chords", progress=0.15, eta=_seconds(est.remaining()))
             result = analysis.analyze_signal(y, audio.ANALYSIS_SR)
             self._update(song_id, analysis=result, progress=0.35, eta=_seconds(est.remaining()))
@@ -564,7 +558,7 @@ class JobStore:
                                    + ", ".join(s["name"] for s in pkg["skipped"]))
         if full is None:
             raise audio.AudioError("it has only a click or guide track, no music to analyse")
-        _check_not_silent(full)
+        audio.check_not_silent(full)
         if full.size < MIN_SECONDS * half:
             seconds = full.size / half
             raise audio.AudioError(f"the audio is only {seconds:.1f} s long; songs need at least {MIN_SECONDS} s")
