@@ -338,3 +338,55 @@ def test_exports_at_the_same_time(client, song_bytes, tmp_path):
     assert [r.status_code for r in results] == [200] * 4
     assert len({r.content for r in results}) == 1 and len(results[0].content) > 1000
     assert list((tmp_path / "songs" / song_id / "exports").iterdir()) == []
+
+
+def _interrupt(data, song_id, **fields):
+    """Leave a song as KeyFinder quitting part-way through it would."""
+    import json
+
+    path = data / "songs" / song_id / "song.json"
+    song = json.loads(path.read_text())
+    song.update(status="processing", stage="Separating stems", progress=0.5, stems=[], **fields)
+    path.write_text(json.dumps(song))
+
+
+def test_songs_interrupted_by_quitting_start_again(tmp_path):
+    from synth import SR
+
+    from keyfinder.jobs import MAX_RESUMES, JobStore
+
+    data = tmp_path / "data"
+    source = tmp_path / "song.wav"
+    audio.save(source, progression([(9, "min"), (2, "min"), (4, "maj"), (9, "min")], bpm=100, repeats=2), SR)
+    song = JobStore(data, inline=True).create("song.wav", source, mode="none")
+    _interrupt(data, song["id"])
+    again = JobStore(data, inline=True).get(song["id"])  # KeyFinder starts again
+    assert again["status"] == "ready" and again["resumes"] == 1 and again["error"] is None
+
+    # One that keeps stopping KeyFinder is given up on.
+    _interrupt(data, song["id"], resumes=MAX_RESUMES)
+    given_up = JobStore(data, inline=True).get(song["id"])
+    assert given_up["status"] == "error" and "more than once" in given_up["error"]
+
+
+def test_an_interrupted_song_with_nothing_left_to_start_from_says_so(tmp_path, song_bytes):
+    from keyfinder.jobs import JobStore
+
+    data = tmp_path / "data"
+    with TestClient(create_app(data, inline=True)) as client:
+        song_id = upload(client, song_bytes, mode="none").json()["id"]
+    _interrupt(data, song_id, source="source.zip")  # a zip of stems, deleted once unpacked
+    song = JobStore(data, inline=True).get(song_id)
+    assert song["status"] == "error"
+    assert song["error"] == "KeyFinder quit before this song was finished. Delete it and add it again."
+
+
+def test_the_web_app_answers_only_requests_addressed_to_this_computer(tmp_path, monkeypatch):
+    """A website that points its own name at 127.0.0.1 (DNS rebinding) is turned away."""
+    app = create_app(tmp_path / "data", inline=True, check_host=True)
+    for base in ("http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000", "http://192.168.1.20"):
+        assert TestClient(app, base_url=base).get("/api/songs").status_code == 200, base
+    assert TestClient(app, base_url="http://attacker.example").get("/api/songs").status_code == 421
+    monkeypatch.setenv("KEYFINDER_ALLOWED_HOSTS", "music-box.lan")
+    app = create_app(tmp_path / "data", inline=True, check_host=True)
+    assert TestClient(app, base_url="http://music-box.lan:8000").get("/api/songs").status_code == 200

@@ -99,6 +99,10 @@ def master_path(stems_dir: Path, name: str) -> Path:
     return master if master.exists() else stems_dir / f"{name}.mp3"
 
 
+# Times a song interrupted by KeyFinder quitting is started again before it's given up on.
+MAX_RESUMES = 2
+
+
 class SongNotFound(KeyError):
     pass
 
@@ -407,13 +411,16 @@ class JobStore:
             "created_at": time.time(), "updated_at": time.time(),
         }
         (folder / "song.json").write_text(json.dumps(song))
+        self._enqueue(song_id)
+        return self.get(song_id)
+
+    def _enqueue(self, song_id: str) -> None:
         if self.inline:
             self._process(song_id)
         else:
             with self._idle:
                 self._busy += 1
             self._pool.submit(self._process_counted, song_id)
-        return self.get(song_id)
 
     @staticmethod
     def _steps(song: dict, backend: str | None = None) -> tuple[str, str]:
@@ -638,7 +645,11 @@ class JobStore:
                     or choir or strings:
                 raise
             est.replace(self._steps(song, "dsp")[0])
-            self._update(song_id, backend="dsp", stage="Separating stems with the fast separator", eta=None,
+            # The failed download is over: the fast separator's progress mustn't bring back the
+            # stage of the separator that couldn't run.
+            downloading[0] = False
+            separating = "Separating stems with the fast separator"
+            self._update(song_id, backend="dsp", stage=separating, eta=None,
                          warning=f"{exc} The fast separator was used instead.")
             separated = separation.separate(source, song["mode"], "dsp", progress, should_stop)
         if should_stop():
@@ -666,17 +677,34 @@ class JobStore:
         return meta.get("duration") or None
 
     def _recover(self) -> None:
-        """Mark songs interrupted by a restart as failed so they do not spin forever."""
+        """Songs KeyFinder quit (or its engine stopped) in the middle of: queued again, in the order
+        they were added, when what they're made from is still there. Not for ever, though: a song
+        that keeps stopping the engine would otherwise stop it at every start."""
+        interrupted = []
         for path in self.root.iterdir():
             try:
                 song = self.get(path.name)
             except (SongNotFound, json.JSONDecodeError):
                 continue
             if song["status"] in ("queued", "processing"):
-                self._update(song["id"], status="error", stage="Failed", eta=None,
-                             error="Processing was interrupted by a server restart; please re-upload.")
+                interrupted.append(song)
             elif song.get("lyrics_status") in ("queued", "working"):
                 self._queue_lyrics(song["id"], force=True)  # the song is fine; find its lyrics again
+        for song in sorted(interrupted, key=lambda s: s.get("created_at") or 0):
+            song_id, resumes = song["id"], int(song.get("resumes") or 0)
+            if song.get("package_folder"):
+                there = Path(song["package_folder"]).is_dir()
+            else:  # a zip of stems is deleted once unpacked: then there's nothing to start again from
+                there = bool(song.get("source")) and (self.root / song_id / song["source"]).is_file()
+            if there and resumes < MAX_RESUMES:
+                self._update(song_id, status="queued", stage="Waiting", progress=0.0, eta=None, error=None,
+                             warning=None, stems=[], resumes=resumes + 1)
+                self._enqueue(song_id)
+                continue
+            why = ("KeyFinder stopped part-way through this song more than once" if there
+                   else "KeyFinder quit before this song was finished")
+            self._update(song_id, status="error", stage="Failed", eta=None,
+                         error=f"{why}. Delete it and add it again.")
 
     def shutdown(self) -> None:
         with self._idle:

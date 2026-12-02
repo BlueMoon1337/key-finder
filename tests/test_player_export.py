@@ -205,3 +205,18 @@ def test_beat_map_carries_tempo_and_bar_changes(song_folder):
     assert bmap["offset"] == 0.0
     assert bmap["tempos"] == [[0.0, 240.0], [2.0, 160.0]]
     assert bmap["meters"] == [[0.0, 4, 4], [2.0, 2, 4], [2.75, 3, 4]]
+
+
+def test_markers_share_only_within_a_bar_of_the_songs_meter(song_folder):
+    """In 3/4 at 120 BPM a bar is 1.5 s: changes 1.8 s apart are two markers, not one."""
+    sections = [{"start": 0.0, "end": 4.0, "tonic": 2, "mode": "minor"},
+                {"start": 4.0, "end": 8.0, "tonic": 0, "mode": "minor"}]
+    tempos = [{"start": 0.0, "end": 5.8, "bpm": 120.0}, {"start": 5.8, "end": 8.0, "bpm": 100.0}]
+    s = song(analysis={"key_sections": sections, "tempo_sections": tempos, "beats_per_bar": 3,
+                       "downbeats": [0.0, 1.5, 3.0, 4.5, 6.0]})
+    dest = player_export.build(s, song_folder, song_folder / "out.zip")
+    with zipfile.ZipFile(dest) as zf:
+        wav = read_wav(zf.read(next(n for n in zf.namelist() if n.endswith("Vocals.wav"))))
+    sr = player_export.SR
+    marks = sorted((wav["cues"][i], wav["labels"][i]) for i in wav["cues"])
+    assert marks == [(0, "D minor · 120 BPM"), (4 * sr, "C minor"), (round(5.8 * sr), "100 BPM")]

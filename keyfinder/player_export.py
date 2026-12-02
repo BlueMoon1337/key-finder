@@ -169,7 +169,7 @@ def build(song: dict, folder: Path, dest: Path, semitones: int = 0, speed: float
     tempos = result.get("tempo_sections") or []
     if len(tempos) > 1:
         changes += [(s["start"], 1, f"{round(s['bpm'] * speed)} BPM") for s in tempos]
-    bar = 4 * 60.0 / result["bpm"]
+    bar = result.get("beats_per_bar", 4) * 60.0 / result["bpm"]  # a bar of the song (3 beats in a waltz)
     merged: list[tuple[float, list]] = []
     for t, kind, label in sorted(changes):
         if merged and t - merged[-1][0] < bar:

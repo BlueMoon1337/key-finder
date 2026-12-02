@@ -12,6 +12,7 @@ Two ways to run it:
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import os
 import shutil
 import tempfile
@@ -57,6 +58,29 @@ NO_UI = """<!doctype html><meta charset="utf-8"><title>KeyFinder</title>
 or <code>npm run dev:web</code> while working on it.</p>"""
 
 
+def _host_name(header: str) -> str:
+    """The name in a Host header, without the port: "localhost:8000" → "localhost", "[::1]:8000" → "::1"."""
+    host = header.strip().lower()
+    if host.startswith("["):
+        return host[1:host.find("]")] if "]" in host else host
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+def addressed_here(header: str, allowed: set[str] = frozenset()) -> bool:
+    """Whether a request is addressed to this computer by an address or "localhost", not by some
+    website's name. A site can point its own name at 127.0.0.1 (DNS rebinding) and so reach a
+    server running here as if it were its own; the browser still sends the site's name, which this
+    turns away. Other names can be allowed with $KEYFINDER_ALLOWED_HOSTS (comma-separated)."""
+    name = _host_name(header)
+    if name == "localhost" or name.endswith(".localhost") or name in allowed:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+
+
 def default_ui_dir() -> Path | None:
     """The built UI: $KEYFINDER_UI_DIR, else the repository's dist/ folder."""
     env = os.environ.get("KEYFINDER_UI_DIR")
@@ -65,7 +89,9 @@ def default_ui_dir() -> Path | None:
 
 
 def create_app(data_dir: str | Path | None = None, inline: bool = False, token: str | None = None,
-               ui_dir: Path | None = None, models_dir: Path | None = None) -> FastAPI:
+               ui_dir: Path | None = None, models_dir: Path | None = None, check_host: bool = False) -> FastAPI:
+    """The app. ``token``: requests must carry it (the desktop engine). ``check_host``: answer only
+    requests addressed to this computer (the web app, which has no token)."""
     data_dir = Path(data_dir or os.environ.get("KEYFINDER_DATA", "data"))
     data_dir.mkdir(parents=True, exist_ok=True)
     # Demucs weights: the desktop app keeps them with its settings, not in the library.
@@ -92,6 +118,16 @@ def create_app(data_dir: str | Path | None = None, inline: bool = False, token: 
             given = request.headers.get(TOKEN_HEADER, "")
             if not hmac.compare_digest(given.encode(), token.encode()):
                 return JSONResponse({"detail": "forbidden"}, status_code=403)
+            return await call_next(request)
+
+    if check_host:
+        allowed = {h.strip().lower() for h in os.environ.get("KEYFINDER_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+        @app.middleware("http")
+        async def require_local_host(request: Request, call_next):
+            if not addressed_here(request.headers.get("host", ""), allowed):
+                return JSONResponse({"detail": "KeyFinder only answers requests addressed to this computer "
+                                               "(localhost or its address)"}, status_code=421)
             return await call_next(request)
 
     def not_found(exc: SongNotFound) -> HTTPException:
@@ -490,7 +526,7 @@ def main() -> None:
     parser.add_argument("--data", default=os.environ.get("KEYFINDER_DATA", "data"), help="where songs are stored")
     args = parser.parse_args()
     Path(args.data).mkdir(parents=True, exist_ok=True)
-    uvicorn.run(create_app(args.data), host=args.host, port=args.port)
+    uvicorn.run(create_app(args.data, check_host=True), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

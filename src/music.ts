@@ -1,6 +1,6 @@
 // Key and chord names, transposed for the pitch control. Mirrors keyfinder/key.py and chords.py.
 
-import type { Chord, Key, LyricLine } from './api'
+import type { Chord, Key, LyricLine, Song } from './api'
 
 const SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 const FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
@@ -37,6 +37,11 @@ export function orderStems(ids: string[], kinds: Record<string, string>) {
     return i < 0 ? STEM_KINDS.length : i
   }
   return ids.map((id, i) => ({ id, i })).sort((a, b) => rank(a.id) - rank(b.id) || a.i - b.i).map((x) => x.id)
+}
+
+/** A stem as the mixer names it: "Lead Vox", not its id "lead-vox"; the unsplit song is "Song". */
+export function stemName(song: { stem_names?: Song['stem_names'] }, id: string) {
+  return id === 'original' ? 'Song' : (song.stem_names?.[id] ?? id)
 }
 
 export function keyName(tonic: number, mode: Key['mode']) {

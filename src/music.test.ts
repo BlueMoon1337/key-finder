@@ -143,3 +143,14 @@ describe('placeChords', () => {
     expect(lineIndexAt(lines, -1)).toBe(-1)
   })
 })
+
+describe('stemName', () => {
+  it('names stems as the mixer does, for export names', async () => {
+    const { stemName } = await import('./music')
+    const song = { stem_names: { 'lead-vox': 'Lead Vox', 'eg-1': 'EG 1' } }
+    expect(stemName(song, 'lead-vox')).toBe('Lead Vox')
+    expect(stemName(song, 'vocals')).toBe('vocals')
+    expect(stemName(song, 'original')).toBe('Song')
+    expect(stemName({}, 'drums')).toBe('drums')
+  })
+})

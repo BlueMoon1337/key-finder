@@ -44,6 +44,11 @@ interface Track extends TrackState {
 }
 
 const DRIFT = 0.05
+
+/** The clicks in a one-bar count-in: the song's beats per bar (4 when it isn't known). */
+export function countInBeats(beatsPerBar: number | undefined) {
+  return beatsPerBar && beatsPerBar >= 2 && beatsPerBar <= 12 ? Math.round(beatsPerBar) : 4
+}
 export const MIN_SPEED = 0.5
 export const MAX_SPEED = 1.5
 
@@ -184,10 +189,12 @@ class Playback {
       // Count in at the tempo where playback starts, in a song that changes tempo.
       const here = keySectionAt(song.analysis.tempo_sections, this.time())
       const beat = 60 / ((here?.bpm ?? song.analysis.bpm) * this.snapshot.speed)
+      // One bar: three clicks for a waltz, four for most songs.
+      const clicks = countInBeats(song.analysis.beats_per_bar)
       const start = this.context().currentTime + 0.05
-      for (let i = 0; i < 4; i++) this.click(start + i * beat, i === 0, true)
+      for (let i = 0; i < clicks; i++) this.click(start + i * beat, i === 0, true)
       this.set({ countingIn: true })
-      this.countInTimer = window.setTimeout(() => void this.start(), (0.05 + 4 * beat) * 1000)
+      this.countInTimer = window.setTimeout(() => void this.start(), (0.05 + clicks * beat) * 1000)
       return
     }
     await this.start()

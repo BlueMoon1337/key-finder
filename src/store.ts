@@ -317,10 +317,16 @@ export async function renameSong(id: string, patch: { title?: string; artist?: s
 
 // ------------------------------------------------------------------ playback
 
+// Which loadSong call is the latest: songs asked for in quick succession (previous, then next)
+// can arrive out of order, and only the last one asked for may end up in the player.
+let latestLoad = 0
+
 /** Loads a song into the player (if it isn't already) and optionally starts it. */
 export async function loadSong(id: string, { autoplay = false } = {}) {
+  const ticket = ++latestLoad
   if (playback.state.song?.id !== id) {
     const song = await getSong(id)
+    if (ticket !== latestLoad) return // another song was asked for meanwhile
     if (song.status !== 'ready' || !song.analysis) throw new Error('This song is still being processed.')
     playback.load(song)
   }

@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type BeatMap, type Chord, type ChordLevel, type ExportOptions, type Song, coverUrl, editSong, exportPath, getSong, playerPackageName, saveFromApi } from '../api'
-import { STEM_KINDS, beatInBar, beatIndexAt, camelot, chordIndexAt, chordLabel, formatTime, keyName, keySectionAt, keyUsesFlats, orderStems, relativeKey } from '../music'
+import { STEM_KINDS, beatInBar, stemName, beatIndexAt, camelot, chordIndexAt, chordLabel, formatTime, keyName, keySectionAt, keyUsesFlats, orderStems, relativeKey } from '../music'
 import { MAX_SPEED, MIN_SPEED, playback } from '../playback'
 import { errorMessage, loadSong, navigate, refreshLibrary, toast, updateSettings, useApp } from '../store'
 import { LyricsPanel } from './Lyrics'
@@ -410,7 +410,7 @@ function Mixer({ song }: { song: Song }) {
       {tracks.map((t) => (
         <div className="stem" key={t.name}>
           <span className="name" title={song.stem_names?.[t.name]}>
-            {t.name === 'original' ? 'Song' : (song.stem_names?.[t.name] ?? t.name)}
+            {stemName(song, t.name)}
             {kindLabel(t.name)}
           </span>
           <button className={`toggle mute ${t.muted ? 'on' : ''}`} title={`Mute ${t.name}`} onClick={() => playback.setTrack(t.name, { muted: !t.muted })}>
@@ -460,7 +460,7 @@ function Practice({ song }: { song: Song }) {
       speed !== 1 ? `${Math.round(speed * 100)}%` : '',
       ...Object.entries(gains)
         .filter(([, v]) => v === 0)
-        .map(([k]) => `no ${k}`),
+        .map(([k]) => `no ${stemName(song, k)}`),
     ].filter(Boolean)
     try {
       const name = format === 'player' ? await playerPackageName(song.id, semitones, speed) : `${song.title}${parts.length ? ` (${parts.join(', ')})` : ''}.${format}`

@@ -163,6 +163,35 @@ def test_offline_first_run_falls_back_to_fast_separator(client, song_bytes, monk
     assert song["status"] == "error" and "Demucs model" in song["error"]
 
 
+def test_a_failed_download_then_the_fast_separator_says_so(client, song_bytes, monkeypatch):
+    """The model's download fails part-way: the stage names the separator that's at work."""
+    from keyfinder import jobs
+
+    real = separation.separate
+
+    def download_then_fail(source, mode, backend, progress=None, should_stop=None, on_download=None, **kw):
+        if backend == "dsp":
+            return real(source, mode, backend, progress, should_stop)
+        on_download()
+        raise neural.ModelUnavailable("Couldn’t download the Demucs model.")
+
+    stages = []
+    real_update = jobs.JobStore._update
+
+    def spy(self, song_id, **fields):
+        if "stage" in fields:
+            stages.append(fields["stage"])
+        return real_update(self, song_id, **fields)
+
+    monkeypatch.setattr(separation, "separate", download_then_fail)
+    monkeypatch.setattr(jobs.JobStore, "_update", spy)
+    song = upload(client, song_bytes, "auto")
+    assert song["status"] == "ready" and song["backend"] == "dsp"
+    after = stages[stages.index("Downloading the Demucs model (first time only)") + 1:]
+    assert "Separating stems with the fast separator" in after
+    assert not any("Demucs" in s for s in after)
+
+
 def test_download_endpoint(client):
     assert client.post("/api/demucs/download", json={"model": "nope"}).status_code == 400
 

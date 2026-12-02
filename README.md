@@ -217,6 +217,8 @@ The engine also works on its own:
 .venv/bin/keyfinder serve                         # the web app on http://127.0.0.1:8000 (after npm run build)
 ```
 
+The web app answers only requests addressed to this computer (`localhost` or an IP address), so a website can't reach it by pointing its own name at 127.0.0.1. To open it by another name (a `.lan` name, say), list it in `KEYFINDER_ALLOWED_HOSTS` (comma-separated).
+
 ### Building the app
 
 ```bash
