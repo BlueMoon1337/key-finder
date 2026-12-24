@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
+from scipy import fft, ndimage
 
 HOP = 512
 CHROMA_FFT = 8192
@@ -13,6 +16,8 @@ FMAX = 4200.0    # roughly C8; overtones above add little to pitch class
 BASS_FFT = 16384
 BASS_FMIN = 30.0   # B0, the lowest note of a five-string bass
 BASS_MAX_MIDI = 52.5  # up to E3
+# Threads for the transforms: more than a few gain little, and leave none for playback.
+WORKERS = min(4, os.cpu_count() or 1)
 
 
 def frame_times(n_frames: int, sr: int, hop: int = HOP) -> np.ndarray:
@@ -38,8 +43,22 @@ def magnitude_spectrogram(y: np.ndarray, n_fft: int, hop: int = HOP, max_bin: in
     out = np.empty((bins, n_frames), dtype=np.float32)
     step = 2048 if n_fft <= 8192 else 512
     for start in range(0, n_frames, step):
-        out[:, start:start + step] = np.abs(np.fft.rfft(frames[start:start + step] * window, axis=1))[:, :bins].T
+        spec = fft.rfft(frames[start:start + step] * window, axis=1, workers=WORKERS)
+        out[:, start:start + step] = np.abs(spec[:, :bins]).T
     return out
+
+
+def running_median(x: np.ndarray, size: int) -> np.ndarray:
+    """``ndimage.median_filter(x, size=(1, size))``, the same values several times sooner.
+
+    SciPy has a much faster running median for one-dimensional input than for a window over an
+    image, so the rows go through it end to end, padded so that none reaches into the next.
+    """
+    if size <= 1:
+        return x.copy()
+    half = size // 2
+    padded = np.pad(x, ((0, 0), (half, half)), mode="symmetric")
+    return ndimage.median_filter(padded.ravel(), size=size).reshape(padded.shape)[:, half:half + x.shape[1]]
 
 
 def _bin_midi(sr: int, n_fft: int) -> tuple[np.ndarray, np.ndarray]:
@@ -130,19 +149,27 @@ def clean_chroma(chroma: np.ndarray, fps: float, pedal_seconds: float = 12.0, pe
     * A note held for many seconds (a pad or bass pedal on the tonic, common in worship and
       ambient arrangements) is partly removed, so it doesn't outvote the chords above it.
     """
-    from scipy import ndimage
-
     c = np.maximum(0.0, chroma - np.median(chroma, axis=0, keepdims=True))
     window = int(pedal_seconds * fps)
     if c.shape[1] > window:
-        steady = ndimage.minimum_filter1d(ndimage.median_filter(c, size=(1, max(1, window // 4))), window, axis=1)
+        steady = ndimage.minimum_filter1d(running_median(c, max(1, window // 4)), window, axis=1)
         c = np.maximum(0.0, c - pedal_amount * steady)
     return c
 
 
-def onset_strength(y: np.ndarray, sr: int, max_freq: float | None = None) -> np.ndarray:
-    """Spectral-flux onset envelope at ``sr / HOP`` frames per second, normalised to unit max."""
+def onset_strengths(y: np.ndarray, sr: int, bass_freq: float = 200.0) -> tuple[np.ndarray, np.ndarray]:
+    """The onset envelopes of the whole signal and of what's below ``bass_freq``, from one transform."""
     spec = magnitude_spectrogram(y, ONSET_FFT)
+    return onset_strength(y, sr, spec=spec), onset_strength(y, sr, max_freq=bass_freq, spec=spec)
+
+
+def onset_strength(y: np.ndarray, sr: int, max_freq: float | None = None,
+                   spec: np.ndarray | None = None) -> np.ndarray:
+    """Spectral-flux onset envelope at ``sr / HOP`` frames per second, normalised to unit max.
+
+    ``spec`` is the signal's ``ONSET_FFT`` spectrogram, when there is one already."""
+    if spec is None:
+        spec = magnitude_spectrogram(y, ONSET_FFT)
     if max_freq is not None:
         spec = spec[: int(max_freq * ONSET_FFT / sr) + 1]
     logspec = np.log1p(1000.0 * spec / (spec.max() + 1e-9))

@@ -7,6 +7,8 @@ wav, ogg, wma, video files with an audio track, ...) decodes out of the box.
 
 from __future__ import annotations
 
+import threading
+from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -18,6 +20,11 @@ import numpy as np
 ANALYSIS_SR = 22050
 SEPARATION_SR = 44100
 CHUNK = 8192  # samples per frame pushed through encoders and filter graphs
+
+# Decoding and FLAC encoding hop in and out of FFmpeg for every few milliseconds of audio, so several
+# at once spend their time waiting for Python's lock: four together took five times as long as one
+# after another. They take turns; MP3 encoding and filters, which do run side by side, don't.
+_turn = threading.Lock()
 
 # Output format by file extension: (container format, codec, bitrate or None).
 ENCODERS = {
@@ -53,6 +60,11 @@ def load(path: str | Path, sr: int = ANALYSIS_SR, mono: bool = True) -> np.ndarr
 
     Returns shape ``(n,)`` when ``mono`` else ``(2, n)``.
     """
+    with _turn:
+        return _decode(path, sr, mono)
+
+
+def _decode(path: str | Path, sr: int, mono: bool) -> np.ndarray:
     channels = 1 if mono else 2
     parts: list[np.ndarray] = []
     bad = 0
@@ -111,7 +123,7 @@ def save(path: str | Path, y: np.ndarray, sr: int, bitrate: int | None = None) -
     y = np.clip(np.atleast_2d(np.asarray(y, dtype=np.float32)), -1.0, 1.0)
     layout = _layout(y.shape[0])
     try:
-        with av.open(str(path), "w", format=fmt) as out:
+        with _turn if codec == "flac" else nullcontext(), av.open(str(path), "w", format=fmt) as out:
             stream = out.add_stream(codec, rate=sr, layout=layout)
             if default_rate:
                 stream.bit_rate = bitrate or default_rate

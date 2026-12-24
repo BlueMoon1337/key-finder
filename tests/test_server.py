@@ -390,3 +390,49 @@ def test_the_web_app_answers_only_requests_addressed_to_this_computer(tmp_path, 
     monkeypatch.setenv("KEYFINDER_ALLOWED_HOSTS", "music-box.lan")
     app = create_app(tmp_path / "data", inline=True, check_host=True)
     assert TestClient(app, base_url="http://music-box.lan:8000").get("/api/songs").status_code == 200
+
+
+def test_listing_reads_only_songs_that_changed(tmp_path, song_bytes, monkeypatch):
+    with TestClient(create_app(tmp_path / "data", inline=True)) as client:
+        first, second = (upload(client, song_bytes, mode="none").json()["id"] for _ in range(2))
+        client.get("/api/songs")
+        store, read = client.app.state.store, []
+        get = store.get
+        monkeypatch.setattr(store, "get", lambda song_id: read.append(song_id) or get(song_id))
+        client.get("/api/songs")
+        assert read == []
+        client.patch(f"/api/songs/{first}", json={"title": "Renamed"})
+        read.clear()
+        titles = {s["id"]: s["title"] for s in client.get("/api/songs").json()}
+        assert read == [first] and titles[first] == "Renamed"
+        client.delete(f"/api/songs/{second}")
+        assert [s["id"] for s in client.get("/api/songs").json()] == [first]
+
+
+def test_stems_are_saved_a_few_at_a_time(tmp_path, monkeypatch):
+    import threading
+
+    from keyfinder import jobs
+
+    lock, running, most, names = threading.Lock(), [0], [0], []
+
+    def save(_dir, name, _y, _sr):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.02)
+        with lock:
+            running[0] -= 1
+            names.append(name)
+        if name == "bad":
+            raise OSError("disk full")
+
+    monkeypatch.setattr(jobs, "save_stem", save)
+    counts = []
+    with jobs.StemWriter(tmp_path, counts.append) as writer:
+        for i in range(12):
+            writer.add(str(i), np.zeros(1), 1)
+            assert len(writer._pending) <= writer._workers
+    assert len(names) == 12 and counts[-1] == 12 and counts == sorted(counts) and most[0] <= writer._workers
+    with pytest.raises(OSError, match="disk full"), jobs.StemWriter(tmp_path) as writer:
+        writer.add("bad", np.zeros(1), 1)

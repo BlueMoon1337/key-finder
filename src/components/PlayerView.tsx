@@ -209,6 +209,34 @@ function TempoFix({ song }: { song: Song }) {
 
 const PX_PER_SECOND = 80
 
+/** The whole waveform drawn once in each color (played, still to play), to copy from every frame. */
+interface Waveform {
+  peaks: number[]
+  width: number
+  height: number
+  dpr: number
+  colors: string[]
+  pictures: HTMLCanvasElement[]
+}
+
+function drawWaveform(peaks: number[], { width, height }: HTMLCanvasElement, w: number, h: number, dpr: number, colors: string[]): Waveform {
+  const barW = w / peaks.length
+  const pictures = colors.map((color) => {
+    const picture = document.createElement('canvas')
+    picture.width = width
+    picture.height = height
+    const g = picture.getContext('2d')!
+    g.setTransform(dpr, 0, 0, dpr, 0, 0)
+    g.fillStyle = color
+    peaks.forEach((peak, i) => {
+      const ph = Math.max(1, peak * (h - 10))
+      g.fillRect(i * barW, (h - ph) / 2, Math.max(1, barW - 0.6), ph)
+    })
+    return picture
+  })
+  return { peaks, width, height, dpr, colors, pictures }
+}
+
 function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: Chord[]; semitones: number; flatsAt: (t: number) => boolean }) {
   const a = song.analysis!
   const playing = usePlayback((p) => p.playing || p.countingIn)
@@ -221,7 +249,8 @@ function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: 
   const dotsRef = useRef<HTMLDivElement>(null)
   const timeRef = useRef<HTMLSpanElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const last = useRef({ chord: -2, label: '' })
+  const last = useRef({ chord: -2, frame: [] as unknown[] })
+  const waveform = useRef<Waveform | null>(null)
   const drag = useRef<{ start: number; moved: boolean } | null>(null)
   const duration = a.duration
 
@@ -232,7 +261,13 @@ function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: 
 
   useFrame(() => {
     const t = playback.time()
-    if (timeRef.current) timeRef.current.textContent = formatTime(t)
+    const canvas = canvasRef.current
+    // Paused, with nothing changed since the last frame: there's nothing to draw.
+    const frame = [t, a, playback.state.playing, playback.state.loop, tickerRef.current?.clientWidth, canvas?.clientWidth, canvas?.clientHeight, window.devicePixelRatio]
+    if (last.current.chord !== -2 && frame.every((v, k) => v === last.current.frame[k])) return
+    last.current.frame = frame
+    const time = formatTime(t)
+    if (timeRef.current && timeRef.current.textContent !== time) timeRef.current.textContent = time
     if (trackRef.current && tickerRef.current) {
       trackRef.current.style.transform = `translateX(${tickerRef.current.clientWidth * 0.3 - t * PX_PER_SECOND}px)`
     }
@@ -258,7 +293,7 @@ function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: 
     const dpr = window.devicePixelRatio || 1
     const w = canvas.clientWidth
     const h = canvas.clientHeight
-    if (!w) return
+    if (!w || !h) return
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr)
       canvas.height = Math.round(h * dpr)
@@ -276,15 +311,18 @@ function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: 
     }
     const peaks = a.waveform
     const played = (t / duration) * w
-    const barW = w / peaks.length
-    const playedColor = css.getPropertyValue('--wave-played')
-    const restColor = css.getPropertyValue('--wave')
-    for (let i = 0; i < peaks.length; i++) {
-      const x = i * barW
-      const ph = Math.max(1, peaks[i] * (h - 10))
-      g.fillStyle = x < played ? playedColor : restColor
-      g.fillRect(x, (h - ph) / 2, Math.max(1, barW - 0.6), ph)
+    const colors = [css.getPropertyValue('--wave-played'), css.getPropertyValue('--wave')]
+    const drawn = waveform.current
+    if (!drawn || drawn.peaks !== peaks || drawn.width !== canvas.width || drawn.height !== canvas.height || drawn.dpr !== dpr || drawn.colors.some((c, k) => c !== colors[k])) {
+      waveform.current = drawWaveform(peaks, canvas, w, h, dpr, colors)
     }
+    // The played bars from one picture, the rest from the other, parted between two bars.
+    const split = peaks.length ? Math.round((Math.ceil((played * peaks.length) / w) / peaks.length) * canvas.width) : 0
+    const [before, after] = waveform.current!.pictures
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    if (split > 0) g.drawImage(before, 0, 0, split, canvas.height, 0, 0, split, canvas.height)
+    if (split < canvas.width) g.drawImage(after, split, 0, canvas.width - split, canvas.height, split, 0, canvas.width - split, canvas.height)
+    g.setTransform(dpr, 0, 0, dpr, 0, 0)
     g.fillStyle = css.getPropertyValue('--playhead')
     g.fillRect(played - 1, 0, 2, h)
   }

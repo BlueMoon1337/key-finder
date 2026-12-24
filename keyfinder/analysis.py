@@ -125,8 +125,7 @@ def downbeats_from_chords(beats: list[float], segments: list[dict], current: lis
 def analyze_signal(y: np.ndarray, sr: int = audio.ANALYSIS_SR) -> dict:
     fps = sr / features.HOP
     pitch = features.pitch_features(y, sr)
-    onset = features.onset_strength(y, sr)
-    bass_onset = features.onset_strength(y, sr, max_freq=200.0)
+    onset, bass_onset = features.onset_strengths(y, sr)
     rhythm = tempo.analyze_rhythm(onset, bass_onset, fps)
 
     detected = key.detect_key(pitch["chroma"])
@@ -158,8 +157,7 @@ def analyze_package(full: np.ndarray, harmonic: np.ndarray | None, click: np.nda
     rhythm = tempo.beats_from_click(click, sr, bpm_hint) if click is not None else None
     beats_from = "click" if rhythm else "audio"
     if rhythm is None:
-        onset = features.onset_strength(full, sr)
-        bass_onset = features.onset_strength(full, sr, max_freq=200.0)
+        onset, bass_onset = features.onset_strengths(full, sr)
         rhythm = tempo.analyze_rhythm(onset, bass_onset, fps)
     click_bars = rhythm.get("downbeats")
     per_bar = rhythm.get("beats_per_bar", 4)

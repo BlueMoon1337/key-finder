@@ -200,7 +200,8 @@ export async function refreshLibrary() {
   clearTimeout(pollTimer)
   try {
     const songs = await listSongs()
-    setState({ songs, libraryError: null })
+    // Most checks find nothing new: then the library isn't drawn again.
+    if (state.libraryError || JSON.stringify(songs) !== JSON.stringify(state.songs)) setState({ songs, libraryError: null })
     // Follow processing songs closely; otherwise check now and then (another window, the CLI).
     const busy = songs.some((s) => s.status === 'queued' || s.status === 'processing')
     pollTimer = window.setTimeout(refreshLibrary, busy ? 1200 : 15000)

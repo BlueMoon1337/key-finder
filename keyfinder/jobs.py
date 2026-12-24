@@ -17,13 +17,15 @@ A song that arrives as stems (a MultiTracks zip, a folder of stems, a Player son
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import numpy as np
@@ -93,6 +95,45 @@ def save_stem(stems_dir: Path, name: str, y: np.ndarray, sr: int) -> None:
     audio.save(stems_dir / f"{name}{MASTER}", y, sr)
 
 
+class StemWriter:
+    """Saves stems (:func:`save_stem`) several at a time, as each takes a few seconds to encode.
+
+    Only a few are taken on at once: ``add`` waits when as many as there are workers are being
+    saved, so a package of forty stems never holds them all in memory. ``on_saved`` hears how many
+    are done, on the thread that adds them. Leaving the ``with`` block waits for the rest, and
+    raises what went wrong with any.
+    """
+
+    def __init__(self, stems_dir: Path, on_saved: Callable[[int], None] | None = None, workers: int = 4):
+        self.stems_dir, self.on_saved, self.saved = stems_dir, on_saved, 0
+        self._workers = min(workers, os.cpu_count() or 1)
+        self._pool = ThreadPoolExecutor(max_workers=self._workers, thread_name_prefix="keyfinder-encode")
+        self._pending: set[Future] = set()
+
+    def add(self, name: str, y: np.ndarray, sr: int) -> None:
+        while len(self._pending) >= self._workers:
+            self._collect()
+        self._pending.add(self._pool.submit(save_stem, self.stems_dir, name, y, sr))
+
+    def _collect(self) -> None:
+        done, self._pending = wait(self._pending, return_when=FIRST_COMPLETED)
+        for future in done:
+            future.result()
+            self.saved += 1
+        if self.on_saved:
+            self.on_saved(self.saved)
+
+    def __enter__(self) -> StemWriter:
+        return self
+
+    def __exit__(self, failed, *_exc) -> None:
+        try:
+            while self._pending and failed is None:
+                self._collect()
+        finally:
+            self._pool.shutdown(wait=True, cancel_futures=True)
+
+
 def master_path(stems_dir: Path, name: str) -> Path:
     """A stem's best copy: its lossless master, else (a song from before them) its mp3."""
     master = stems_dir / f"{name}{MASTER}"
@@ -120,6 +161,7 @@ class JobStore:
         self._busy = 0  # songs queued or being processed
         self._idle = threading.Condition()
         self._closing = False
+        self._summaries: dict[str, tuple[tuple, dict]] = {}  # list()'s, by the song.json they're from
         self.timings = eta.Timings(Path(root) / "timings.json")  # how long each step takes here
         self.sweep()
         self._recover()
@@ -154,12 +196,23 @@ class JobStore:
             return song
 
     def list(self) -> list[dict]:
-        songs = []
+        """Every song's summary, newest first. The app asks every second or so while a song is being
+        processed, so a song is only read again once its file has changed (_update replaces it)."""
+        songs, summaries = [], {}
         for path in self.root.iterdir():
-            try:
-                songs.append(self.summary(self.get(path.name)))
-            except (SongNotFound, json.JSONDecodeError):
+            if not ID_PATTERN.match(path.name):
                 continue
+            try:
+                # Looked at before it's read: if it's replaced in between, it's read again next time.
+                stat = (path / "song.json").stat()
+                version = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                known = self._summaries.get(path.name)
+                summary = known[1] if known and known[0] == version else self.summary(self.get(path.name))
+            except (SongNotFound, OSError, json.JSONDecodeError):
+                continue
+            summaries[path.name] = (version, summary)
+            songs.append(summary)
+        self._summaries = summaries
         return sorted(songs, key=lambda s: s["created_at"], reverse=True)
 
     @staticmethod
@@ -454,8 +507,7 @@ class JobStore:
             self._update(song_id, analysis=result, progress=0.35, eta=_seconds(est.remaining()))
 
             full = audio.load(source, audio.SEPARATION_SR, mono=False)
-            save_stem(stems_dir, ORIGINAL, full, audio.SEPARATION_SR)
-            stems = [ORIGINAL]
+            separated: dict[str, np.ndarray] = {}
             if song["mode"] != "none":
                 est.begin(separate)
                 separated, sr = self._separate(song_id, song, source, est)
@@ -466,13 +518,19 @@ class JobStore:
                 if improved is not result:
                     result = improved
                     self._update(song_id, analysis=result)
-                for i, (name, data) in enumerate(separated.items()):
-                    self._update(song_id, stage="Encoding stems", progress=round(0.87 + 0.12 * i / len(separated), 3),
-                                 eta=_seconds(est.remaining()))
-                    save_stem(stems_dir, name, data, sr)
-                    stems.append(name)
             else:
                 est.begin(finish)
+            stems = [ORIGINAL, *separated]
+
+            def saved(count: int) -> None:
+                self._update(song_id, stage="Encoding stems" if separated else "Saving the song",
+                             progress=round(0.87 + 0.12 * count / len(stems), 3), eta=_seconds(est.remaining()))
+
+            saved(0)
+            with StemWriter(stems_dir, saved) as writer:
+                writer.add(ORIGINAL, full, audio.SEPARATION_SR)
+                for name, data in separated.items():
+                    writer.add(name, data, sr)
             est.finish()
             self._update(song_id, status="ready", stage="Ready", progress=1.0, stems=stems, eta=None)
             self._queue_lyrics(song_id)
@@ -532,33 +590,34 @@ class JobStore:
         count = len(pkg["stems"])
         est.steps = [f"stems:{count}", "package-analysis"]
         est.replace(f"stems:{count}")  # unpacking isn't remembered: it's mostly the disk
-        for i, stem in enumerate(pkg["stems"]):
-            self._update(song_id, stage=f"Reading the stems: {stem['name']}",
-                         progress=round(0.08 + 0.5 * i / count, 3), eta=_seconds(est.remaining(i / count)))
-            try:
-                y = audio.load(unpacked / stem["file"], sr, mono=False)
-            except audio.AudioError:
-                # One damaged file needn't sink the song: it's left out, and the song says so.
-                pkg["skipped"].append({"name": stem["name"], "reason": "couldn't be decoded"})
-                continue
-            est.audio_seconds = est.audio_seconds or y.shape[-1] / sr
-            mono = resample_poly(y.mean(axis=0), half, sr).astype(np.float32)
-            kind = stem["kind"]
-            if kind == "reference" and reference is None:
-                save_stem(stems_dir, ORIGINAL, y, sr)
-                reference = mono
-                continue
-            sid = stems.stem_id(stem["name"], used)
-            save_stem(stems_dir, sid, y, sr)
-            ids.append(sid)
-            names[sid], kinds[sid] = stem["name"], kind
-            if kind == "click" and click is None:
-                click = mono
-            if kind not in stems.NOT_MUSIC:
-                add("full", y)
-                add("full_mono", mono)
-            if kind in stems.HARMONIC:
-                add("harmonic", mono)
+        with StemWriter(stems_dir, workers=2) as writer:  # each holds a whole stem in memory
+            for i, stem in enumerate(pkg["stems"]):
+                self._update(song_id, stage=f"Reading the stems: {stem['name']}",
+                             progress=round(0.08 + 0.5 * i / count, 3), eta=_seconds(est.remaining(i / count)))
+                try:
+                    y = audio.load(unpacked / stem["file"], sr, mono=False)
+                except audio.AudioError:
+                    # One damaged file needn't sink the song: it's left out, and the song says so.
+                    pkg["skipped"].append({"name": stem["name"], "reason": "couldn't be decoded"})
+                    continue
+                est.audio_seconds = est.audio_seconds or y.shape[-1] / sr
+                mono = resample_poly(y.mean(axis=0), half, sr).astype(np.float32)
+                kind = stem["kind"]
+                if kind == "reference" and reference is None:
+                    writer.add(ORIGINAL, y, sr)
+                    reference = mono
+                    continue
+                sid = stems.stem_id(stem["name"], used)
+                writer.add(sid, y, sr)
+                ids.append(sid)
+                names[sid], kinds[sid] = stem["name"], kind
+                if kind == "click" and click is None:
+                    click = mono
+                if kind not in stems.NOT_MUSIC:
+                    add("full", y)
+                    add("full_mono", mono)
+                if kind in stems.HARMONIC:
+                    add("harmonic", mono)
         full = sums["full_mono"] if sums["full_mono"] is not None else reference
         if full is None and not ids and reference is None:
             raise audio.AudioError("none of its audio files could be decoded: "

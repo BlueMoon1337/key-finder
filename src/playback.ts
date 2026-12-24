@@ -374,12 +374,11 @@ class Playback {
     if (!this.snapshot.playing || !this.snapshot.metronome || !a || !ctx) return
     const t = this.time()
     const speed = this.snapshot.speed
-    const downbeats = new Set(a.downbeats)
     while (this.nextBeat < a.beats.length) {
       const beat = a.beats[this.nextBeat]
       if (beat > t + 0.15 * speed) break
       const when = ctx.currentTime + (beat - t) / speed
-      if (when >= ctx.currentTime - 0.01) this.click(Math.max(when, ctx.currentTime), downbeats.has(beat))
+      if (when >= ctx.currentTime - 0.01) this.click(Math.max(when, ctx.currentTime), a.downbeats.includes(beat))
       this.nextBeat++
     }
   }

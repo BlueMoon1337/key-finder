@@ -25,9 +25,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
-from scipy import ndimage, signal
+from scipy import fft, ndimage, signal
 
-from . import audio, neural, roformer, vocal_split
+from . import audio, features, neural, roformer, vocal_split
 
 Progress = Callable[[float], None]
 
@@ -222,6 +222,21 @@ BLOCK_SECONDS = 30.0
 PAD_SECONDS = 2.0
 
 
+def _freqs(sr: int) -> np.ndarray:
+    """Each bin's frequency, as a column; single precision, which the masks made from it keep."""
+    return np.fft.rfftfreq(N_FFT, 1.0 / sr)[:, None].astype(np.float32)
+
+
+def _stft(y: np.ndarray, sr: int) -> np.ndarray:
+    with fft.set_workers(features.WORKERS):
+        return signal.stft(y, sr, nperseg=N_FFT, noverlap=N_FFT - HOP)[2]
+
+
+def _istft(spec: np.ndarray, sr: int) -> np.ndarray:
+    with fft.set_workers(features.WORKERS):
+        return signal.istft(spec, sr, nperseg=N_FFT, noverlap=N_FFT - HOP)[1]
+
+
 def _soft_mask(target: np.ndarray, other: np.ndarray, power: float = 2.0) -> np.ndarray:
     t, o = target ** power, other ** power
     return t / np.maximum(t + o, 1e-12)
@@ -231,11 +246,11 @@ def _masks(spec_l: np.ndarray, spec_r: np.ndarray, sr: int, mode: str) -> dict[s
     """Time-frequency masks that sum to one in every bin."""
     mag = 0.5 * (np.abs(spec_l) + np.abs(spec_r))
     # Fitzgerald HPSS: sustained notes are smooth along time, hits along frequency.
-    harmonic = ndimage.median_filter(mag, size=(1, 17))
-    percussive = ndimage.median_filter(mag, size=(17, 1))
+    harmonic = features.running_median(mag, 17)
+    percussive = features.running_median(mag.T, 17).T
     perc_mask = _soft_mask(percussive, harmonic)
 
-    freqs = np.fft.rfftfreq(N_FFT, 1.0 / sr)[:, None]
+    freqs = _freqs(sr)
     # Centre-panned energy: left and right nearly identical in level and phase.
     cross = np.abs(spec_l * np.conj(spec_r))
     power = np.abs(spec_l) ** 2 + np.abs(spec_r) ** 2
@@ -261,11 +276,11 @@ def _masks(spec_l: np.ndarray, spec_r: np.ndarray, sr: int, mode: str) -> dict[s
 def _separate_block(y: np.ndarray, sr: int, mode: str) -> dict[str, np.ndarray]:
     if y.shape[0] == 1:
         y = np.vstack([y, y])
-    _, _, spec = signal.stft(y, sr, nperseg=N_FFT, noverlap=N_FFT - HOP)
+    spec = _stft(y, sr)
     masks = _masks(spec[0], spec[1], sr, mode)
     stems = {}
     for name, mask in masks.items():
-        _, out = signal.istft(spec * mask[None], sr, nperseg=N_FFT, noverlap=N_FFT - HOP)
+        out = _istft(spec * mask[None], sr)
         stems[name] = out[:, : y.shape[1]].astype(np.float32)
     return stems
 
@@ -308,18 +323,18 @@ def split_strings(other: np.ndarray, sr: int, progress: Progress | None = None) 
     block, pad = int(BLOCK_SECONDS * sr), int(PAD_SECONDS * sr)
     strings = np.zeros_like(other)
     hold = max(3, int(round(STRINGS_HOLD_SECONDS * sr / HOP)) | 1)
-    freqs = np.fft.rfftfreq(N_FFT, 1.0 / sr)[:, None]
+    freqs = _freqs(sr)
     band = 1.0 / (1.0 + (100.0 / np.maximum(freqs, 1.0)) ** 4) / (1.0 + (freqs / 12000.0) ** 4)
     for start in range(0, n, block):
         lo, hi = max(0, start - pad), min(n, start + block + pad)
         y = other[:, lo:hi]
-        _, _, spec = signal.stft(y, sr, nperseg=N_FFT, noverlap=N_FFT - HOP)
+        spec = _stft(y, sr)
         mag = np.abs(spec).mean(axis=0)
         # Held: what stays for `hold` frames, letting vibrato wander a couple of bins (+-20 Hz).
-        held = np.minimum(ndimage.median_filter(ndimage.maximum_filter(mag, size=(5, 1)), size=(1, hold)), mag)
-        brief = np.maximum(mag - held, 0.0) + ndimage.median_filter(mag, size=(17, 1)) * 0.5
+        held = np.minimum(features.running_median(ndimage.maximum_filter(mag, size=(5, 1)), hold), mag)
+        brief = np.maximum(mag - held, 0.0) + features.running_median(mag.T, 17).T * 0.5
         mask = _soft_mask(held, brief) * band
-        _, out = signal.istft(spec * mask[None], sr, nperseg=N_FFT, noverlap=N_FFT - HOP)
+        out = _istft(spec * mask[None], sr)
         keep = slice(start - lo, start - lo + min(block, n - start))
         strings[:, start:start + min(block, n - start)] = out[:, : y.shape[1]][:, keep]
         if progress:
