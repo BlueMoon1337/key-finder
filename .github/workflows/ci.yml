@@ -3,7 +3,7 @@ name: CI
 
 on:
   push:
-    branches: [main, claude/charming-carson-ru63ue]
+    branches: [main]
   pull_request:
 
 jobs:
