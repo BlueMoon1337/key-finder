@@ -9,5 +9,5 @@ export default defineConfig({
     // npm run dev:web: the engine runs as a web server on :8000.
     proxy: { '/api': 'http://127.0.0.1:8000' },
   },
-  test: { environment: 'node', include: ['src/**/*.test.ts'] },
+  test: { environment: 'node', include: ['src/**/*.test.ts', 'electron/**/*.test.ts'] },
 })

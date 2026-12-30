@@ -234,3 +234,21 @@ def test_silence_is_said_to_be_silent(tmp_path):
     audio.save(path, np.zeros((2, 10 * SR)), SR)
     song = JobStore(tmp_path / "data", inline=True).create("silence.wav", path, mode="none")
     assert song["status"] == "error" and "silent" in song["error"]
+
+
+def test_a_player_songs_name_is_read_as_utf8(tmp_path, monkeypatch):
+    """Player writes song.json as UTF-8, which isn't what Windows reads text as unless it's told."""
+    from pathlib import Path
+
+    from keyfinder import package
+
+    folder = tmp_path / "song"
+    folder.mkdir()
+    audio.save(folder / "a.wav", np.zeros(4410, dtype=np.float32), 44100)
+    record = {"version": 1, "title": "Canción de Fe", "artist": "José",
+              "stems": [{"id": "1", "file": "a.wav", "name": "Piano"}]}
+    (folder / "song.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    read = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, encoding=None: read(self, encoding or "cp1252"))
+    found = package.unpack(folder, tmp_path / "out")
+    assert (found["title"], found["artist"]) == ("Canción de Fe", "José")

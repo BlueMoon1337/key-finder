@@ -29,7 +29,7 @@ def is_package(path: Path) -> bool:
 def _player_song(folder: Path) -> dict | None:
     """A Player song folder's song.json (title, key, BPM and its stems by name), if it is one."""
     try:
-        rec = json.loads((folder / "song.json").read_text())
+        rec = json.loads((folder / "song.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(rec, dict) or rec.get("version") != 1 or not isinstance(rec.get("stems"), list):

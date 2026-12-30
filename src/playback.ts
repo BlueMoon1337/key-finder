@@ -49,6 +49,8 @@ const DRIFT = 0.05
 export function countInBeats(beatsPerBar: number | undefined) {
   return beatsPerBar && beatsPerBar >= 2 && beatsPerBar <= 12 ? Math.round(beatsPerBar) : 4
 }
+/** The shortest loop, in seconds: A and B at the same spot would hold playback there for good. */
+export const MIN_LOOP = 0.2
 export const MIN_SPEED = 0.5
 export const MAX_SPEED = 1.5
 
@@ -61,6 +63,10 @@ class Playback {
   private scheduler = 0
   private nextBeat = 0
   private countInTimer = 0
+  /** Playback has been asked for and is on its way (the audio may still be loading). */
+  private starting = false
+  /** Which play or pause came last: a start that a later one overtook has nothing more to say. */
+  private turn = 0
   private pitchPending: { t: number; wasPlaying: boolean } | null = null
   private endedListeners = new Set<() => void>()
 
@@ -141,6 +147,12 @@ class Playback {
       return { name, el, gain, volume: 1, muted: false, solo: false }
     })
     this.tracks[0].el.addEventListener('ended', () => {
+      const { a, b, on } = this.snapshot.loop
+      if (on && a !== null && b !== null && this.snapshot.playing) {
+        this.seek(a) // a loop to the song's very end comes round like any other
+        void this.start()
+        return
+      }
       this.pause()
       this.endedListeners.forEach((fn) => fn())
     })
@@ -179,7 +191,10 @@ class Playback {
   async play() {
     const song = this.snapshot.song
     if (!song || !this.tracks.length || this.snapshot.loading) return
+    const turn = ++this.turn
+    this.starting = true
     await this.context().resume()
+    if (turn !== this.turn) return
     const { a, b, on } = this.snapshot.loop
     if (on && a !== null && b !== null) {
       const t = this.time()
@@ -193,6 +208,7 @@ class Playback {
       const clicks = countInBeats(song.analysis.beats_per_bar)
       const start = this.context().currentTime + 0.05
       for (let i = 0; i < clicks; i++) this.click(start + i * beat, i === 0, true)
+      this.starting = false
       this.set({ countingIn: true })
       this.countInTimer = window.setTimeout(() => void this.start(), (0.05 + clicks * beat) * 1000)
       return
@@ -202,19 +218,26 @@ class Playback {
 
   private async start() {
     this.countInTimer = 0
+    const turn = ++this.turn
+    this.starting = true
     const t = this.time()
     for (const tr of this.tracks) tr.el.currentTime = t
     this.resetMetronome()
     try {
       await Promise.all(this.tracks.map((tr) => tr.el.play()))
+      if (turn !== this.turn) return
+      this.starting = false
       this.set({ playing: true, countingIn: false, error: null })
     } catch (e) {
+      if (turn !== this.turn) return // paused, or another song chosen, before it started: no failure
       this.pause()
       this.set({ error: `Playback failed: ${(e as Error).message}` })
     }
   }
 
   pause() {
+    this.turn++
+    this.starting = false
     clearTimeout(this.countInTimer)
     this.countInTimer = 0
     for (const tr of this.tracks) tr.el.pause()
@@ -222,7 +245,7 @@ class Playback {
   }
 
   toggle() {
-    if (this.snapshot.playing || this.snapshot.countingIn) this.pause()
+    if (this.snapshot.playing || this.snapshot.countingIn || this.starting) this.pause()
     else void this.play()
   }
 
@@ -256,7 +279,7 @@ class Playback {
     if (!song || semitones === this.snapshot.semitones) return
     // A change during an earlier reload resumes from where playback was before that reload,
     // not from the half-loaded elements.
-    if (!this.pitchPending) this.pitchPending = { t: this.time(), wasPlaying: this.snapshot.playing }
+    if (!this.pitchPending) this.pitchPending = { t: this.time(), wasPlaying: this.snapshot.playing || this.starting }
     const { t, wasPlaying } = this.pitchPending
     this.pause()
     this.set({ semitones, loading: true })
@@ -324,6 +347,7 @@ class Playback {
   setLoop(loop: Partial<LoopState>) {
     const next = { ...this.snapshot.loop, ...loop }
     if (next.a !== null && next.b !== null && next.b < next.a) [next.a, next.b] = [next.b, next.a]
+    if (next.a !== null && next.b !== null && next.b - next.a < MIN_LOOP) next.b = null
     if (next.a === null || next.b === null) next.on = false
     this.set({ loop: next })
   }

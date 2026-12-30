@@ -20,6 +20,7 @@ from . import net
 
 TIMEOUT = 30
 USER_AGENT = "KeyFinder/0.1"
+BROKE_OFF = "the download broke off before the end; check the internet connection and try again"
 STREAMING_HOSTS = ("youtube.com", "youtu.be", "spotify.com", "music.apple.com", "soundcloud.com", "tidal.com")
 
 
@@ -44,6 +45,23 @@ def _rewrite_share_link(url: str) -> str:
             return ("https://drive.usercontent.google.com/download?"
                     + urllib.parse.urlencode({"id": file_id, "export": "download", "confirm": "t"}))
     return url
+
+
+def _ascii_url(url: str) -> str:
+    """A link as HTTP needs it: spaces, accents and other letters percent-encoded (a browser does this
+    for the address bar, but not for a link that's pasted), and the host's name in its ASCII form.
+    What's encoded already stays as it is."""
+    parts = urllib.parse.urlsplit(url.strip())
+    host = parts.hostname or ""
+    netloc = parts.netloc
+    if not netloc.isascii():
+        try:
+            netloc = netloc.lower().replace(host, host.encode("idna").decode("ascii"))
+        except UnicodeError as exc:
+            raise UrlImportError("that link isn't a valid address") from exc
+    safe = "%/:?@!$&'()*+,;=~-._[]"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, urllib.parse.quote(parts.path, safe=safe),
+                                    urllib.parse.quote(parts.query, safe=safe), ""))
 
 
 def _check_address(address: str) -> None:
@@ -124,7 +142,7 @@ def _filename(response, url: str) -> str:
 
 def download(url: str, dest: Path, max_bytes: int) -> str:
     """Fetch ``url`` into ``dest``; returns a filename for the song."""
-    url = check_url(_rewrite_share_link(url))
+    url = check_url(_ascii_url(_rewrite_share_link(url)))
     opener = urllib.request.build_opener(_SafeRedirects, _PublicHTTPHandler(),
                                          _PublicHTTPSHandler(context=net.ssl_context()))
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -142,8 +160,16 @@ def download(url: str, dest: Path, max_bytes: int) -> str:
                     out.write(chunk)
             if size == 0:
                 raise UrlImportError("the link returned an empty file")
+            # A connection that drops just ends the data: without this, half a song would pass for one.
+            expected = response.headers.get("Content-Length", "")
+            if expected.isdigit() and size < int(expected):
+                raise UrlImportError(BROKE_OFF)
             return _filename(response, url)
     except UrlImportError:
         raise
+    except http.client.IncompleteRead as exc:
+        raise UrlImportError(BROKE_OFF) from exc
+    except http.client.HTTPException as exc:
+        raise UrlImportError(f"download failed: {exc or type(exc).__name__}") from exc
     except OSError as exc:  # URLError, HTTPError, timeouts
         raise UrlImportError(f"download failed: {getattr(exc, 'reason', exc)}") from exc

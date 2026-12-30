@@ -60,6 +60,9 @@ export const promptDialog = (options: PromptOptions) => ask('prompt', options)
 /** Whether a question is open (keys belong to it, not to the shortcuts). */
 export const isAsking = () => pending !== null
 
+/** Whether a key was pressed with the focus on a question's Cancel button: then Return means no. */
+export const onCancel = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest('[data-cancel]')
+
 /** Renders the open question. Mount once. */
 export function AskHost() {
   const p = useSyncExternalStore(
@@ -86,10 +89,10 @@ function AskBox({ ask }: { ask: Pending }) {
 
   useEffect(() => {
     if (ask.kind !== 'prompt') confirmRef.current?.focus()
-    // Escape and Return answer, wherever the focus is; the window's other keys wait.
+    // Escape and Return answer, wherever the focus is (Return on Cancel is Cancel); other keys wait.
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') answer(null)
-      else if (e.key === 'Enter' && !e.isComposing) ok()
+      else if (e.key === 'Enter' && !e.isComposing) onCancel(e) ? answer(null) : ok()
       else return
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -115,7 +118,7 @@ function AskBox({ ask }: { ask: Pending }) {
         )}
         <div className="dialog-actions">
           <span className="dialog-actions-spacer" />
-          {ask.kind !== 'alert' && <button onClick={() => answer(null)}>Cancel</button>}
+          {ask.kind !== 'alert' && <button data-cancel onClick={() => answer(null)}>Cancel</button>}
           <button
             ref={confirmRef}
             className={ask.danger ? 'destructive' : 'primary'}

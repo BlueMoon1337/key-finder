@@ -436,3 +436,44 @@ def test_stems_are_saved_a_few_at_a_time(tmp_path, monkeypatch):
     assert len(names) == 12 and counts[-1] == 12 and counts == sorted(counts) and most[0] <= writer._workers
     with pytest.raises(OSError, match="disk full"), jobs.StemWriter(tmp_path) as writer:
         writer.add("bad", np.zeros(1), 1)
+
+
+def test_quitting_part_way_through_a_song_loses_nothing(tmp_path, song_bytes):
+    """Quitting ``keyfinder serve`` lets the song being processed finish, though Python starts no more
+    threads by then; its lyrics wait for the next start."""
+    import json
+    import subprocess
+    import sys
+
+    (tmp_path / "song.wav").write_bytes(song_bytes)
+    script = """
+import sys, time
+from pathlib import Path
+from keyfinder import analysis, lyrics
+from keyfinder.jobs import JobStore
+folder, real = Path(sys.argv[1]), analysis.analyze_signal
+def slow(*args, **kwargs):
+    (folder / "analysing").touch()
+    time.sleep(1.5)  # KeyFinder has quit by the time this is done
+    return real(*args, **kwargs)
+analysis.analyze_signal = slow
+store = JobStore(folder / "data")
+store.create("song.wav", folder / "song.wav", mode="none", lyrics_mode="online")
+while not (folder / "analysing").exists():
+    time.sleep(0.02)
+store.shutdown()
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=60)
+    (saved,) = (tmp_path / "data" / "songs").glob("*/song.json")
+    song = json.loads(saved.read_text())
+    assert (song["status"], song["error"]) == ("ready", None)
+    assert song["lyrics_status"] == "queued"  # _recover() takes it up again
+    assert (saved.parent / "stems" / "original.mp3").exists() and (saved.parent / "stems" / "original.flac").exists()
+
+
+def test_no_file_of_a_big_import_goes_unmentioned(tmp_path):
+    token = "t" * 32
+    with TestClient(create_app(tmp_path, inline=True, token=token), headers={"X-KeyFinder-Token": token}) as client:
+        paths = [f"/nowhere/{i}.mp3" for i in range(120)]
+        answer = client.post("/api/songs/local", json={"paths": paths}).json()
+        assert sorted(f["path"] for f in answer["failed"]) == sorted(paths)

@@ -113,7 +113,11 @@ class StemWriter:
     def add(self, name: str, y: np.ndarray, sr: int) -> None:
         while len(self._pending) >= self._workers:
             self._collect()
-        self._pending.add(self._pool.submit(save_stem, self.stems_dir, name, y, sr))
+        try:
+            self._pending.add(self._pool.submit(save_stem, self.stems_dir, name, y, sr))
+        except RuntimeError:  # KeyFinder is quitting, and Python starts no more threads: save it here
+            save_stem(self.stems_dir, name, y, sr)
+            self.saved += 1
 
     def _collect(self) -> None:
         done, self._pending = wait(self._pending, return_when=FIRST_COMPLETED)
@@ -319,8 +323,13 @@ class JobStore:
         self._update(song_id, lyrics_status="queued", lyrics_stage="Waiting", lyrics_note=None)
         if self.inline:
             self._find_lyrics(song_id)
-        else:
+            return
+        try:
             self._lyrics_pool.submit(self._lyrics_when_idle, song_id)
+        except RuntimeError:
+            if not self._closing:
+                raise
+            # KeyFinder is quitting: they stay queued, and _recover() finds them at the next start.
 
     def _lyrics_when_idle(self, song_id: str) -> None:
         """Find a song's lyrics once no song is waiting to be processed or being processed: both
@@ -384,9 +393,16 @@ class JobStore:
             except lyrics.ModelUnavailable as exc:
                 found = lyrics.find(song["title"], song.get("artist", ""), duration, None, "online")
                 found["note"] = str(exc)
+            note = found.get("note")
+            had = self.get(song_id).get("lyrics")
+            if not found["lines"] and had and had.get("lines"):
+                # Looking again found nothing (offline, say): the lyrics there are, which may have
+                # been corrected by hand, are better than none.
+                why = f" ({note})" if note else ""
+                found, note = had, f"Looking again found nothing new{why}, so these were kept"
             self._update(song_id, lyrics=found if found["lines"] else None,
                          lyrics_status="ready" if found["lines"] else "none",
-                         lyrics_stage=None, lyrics_note=found.get("note"))
+                         lyrics_stage=None, lyrics_note=note)
         except (lyrics.Cancelled, SongNotFound):
             pass
         except Exception as exc:  # noqa: BLE001 - report it on the song; the song itself is fine

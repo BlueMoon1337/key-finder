@@ -19,7 +19,7 @@ import {
   uploadFile,
 } from './api'
 import { type EngineInfo, desktop } from './platform'
-import { chooseModel } from './components/ModelPicker'
+import { chooseModel, renameQuestion } from './components/ModelPicker'
 import { playback } from './playback'
 import { pcOf } from './keys'
 import { isPackage } from './media'
@@ -249,28 +249,72 @@ function added(count: number, failed: string[]) {
   void refreshLibrary()
 }
 
-/** How to separate what's being added: asked (the model dialog) unless the user said not to.
- * Stems (a zip or a folder) aren't separated, so there's nothing to ask about them. */
-async function optionsFor(names: string[]): Promise<ImportOptions | null> {
-  if (!state.settings.askModel || names.every(isPackage)) return importOptions()
-  const what = names.length === 1 ? `“${names[0].split(/[\\/]/).pop()}”` : `these ${names.length} songs`
-  return chooseModel(what)
+const describe = (names: string[]) => (names.length === 1 ? `“${names[0].split(/[\\/]/).pop()}”` : `these ${names.length} songs`)
+
+// One question at a time: what's added while one is open waits for its answer, rather than
+// cancelling it (and losing the songs it was about).
+let lastQuestion: Promise<unknown> = Promise.resolve()
+
+/** Asks how to separate (the model dialog), unless the user said not to, perhaps just now. */
+function askOptions(what: () => string, shown?: () => void): Promise<ImportOptions | null> {
+  const answer = lastQuestion.then(() => {
+    if (!state.settings.askModel) return importOptions()
+    shown?.()
+    return chooseModel(what())
+  })
+  lastQuestion = answer.catch(() => {})
+  return answer
 }
+
+/** How to separate what's being added. Stems (a zip or a folder) aren't separated, so there's
+ * nothing to ask about them. */
+async function optionsFor(names: string[], shown?: () => void): Promise<ImportOptions | null> {
+  if (!state.settings.askModel || names.every(isPackage)) return importOptions()
+  return askOptions(() => describe(names), shown)
+}
+
+/** The engine takes this many files in one request: a big import goes in parts, showing as it goes. */
+const PATHS_AT_ONCE = 20
+
+/** Songs the question about them hasn't been answered for: those opened meanwhile join them. */
+let asking: { paths: string[]; shown: boolean } | null = null
 
 /** Desktop: files picked in a native dialog, dropped on the window, or opened with the app. */
 export async function addPaths(paths: string[]) {
   if (!paths.length) return
-  const options = await optionsFor(paths)
-  if (!options) return
-  try {
-    const { created, failed } = await importPaths(paths, options)
-    added(
-      created.length,
-      failed.map((f) => `${f.path.split(/[\\/]/).pop()}: ${f.error}`),
-    )
-  } catch (e) {
-    toast(errorMessage(e), true)
+  // A Mac hands over songs opened together one by one: they're one import, with one question.
+  if (asking && !paths.every(isPackage)) {
+    asking.paths.push(...paths)
+    if (asking.shown) renameQuestion(describe(asking.paths))
+    return
   }
+  let all = paths
+  let options: ImportOptions | null
+  if (state.settings.askModel && !paths.every(isPackage)) {
+    const mine = { paths: [...paths], shown: false }
+    asking = mine
+    try {
+      options = await optionsFor(mine.paths, () => (mine.shown = true))
+    } finally {
+      asking = null
+    }
+    all = mine.paths
+  } else options = importOptions()
+  if (!options) return
+  let count = 0
+  const problems: string[] = []
+  for (let i = 0; i < all.length; i += PATHS_AT_ONCE) {
+    const part = all.slice(i, i + PATHS_AT_ONCE)
+    try {
+      const { created, failed } = await importPaths(part, options)
+      count += created.length
+      problems.push(...failed.map((f) => `${f.path.split(/[\\/]/).pop()}: ${f.error}`))
+    } catch (e) {
+      problems.push(part.length === all.length ? errorMessage(e) : `${part.length} files: ${errorMessage(e)}`)
+    }
+    if (i + PATHS_AT_ONCE < all.length) void refreshLibrary()
+  }
+  added(count, problems)
 }
 
 /** Dropped or chosen File objects: by path on the desktop, uploaded in a browser. */
@@ -298,7 +342,7 @@ export async function addFiles(files: File[]) {
 
 /** Adds a song from a link; false when the model dialog was cancelled. */
 export async function addUrl(url: string): Promise<boolean> {
-  const options = state.settings.askModel ? await chooseModel('the song from that link') : importOptions()
+  const options = await askOptions(() => 'the song from that link')
   if (!options) return false
   await importUrl(url, options)
   added(1, [])

@@ -50,6 +50,7 @@ from .transposer import NotFound, Transposer
 MAX_UPLOAD_BYTES = int(os.environ.get("KEYFINDER_MAX_UPLOAD_MB", "500")) * 1024 * 1024
 # Zips of stems (MultiTracks downloads run to a few GB) imported from disk in the desktop app.
 MAX_PACKAGE_BYTES = int(os.environ.get("KEYFINDER_MAX_PACKAGE_MB", "8192")) * 1024 * 1024
+MAX_LOCAL_PATHS = 100  # files imported from disk in one request
 TOKEN_HEADER = "X-KeyFinder-Token"
 NO_UI = """<!doctype html><meta charset="utf-8"><title>KeyFinder</title>
 <body style="font:16px system-ui;background:#000;color:#eee;padding:40px">
@@ -244,8 +245,10 @@ def create_app(data_dir: str | Path | None = None, inline: bool = False, token: 
                 store.check_options(mode, backend, choir, strings)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            created, failed = [], []
-            for raw in paths[:100]:
+            created = []
+            # The app sends a few at a time; more than this in one request aren't dropped unsaid.
+            failed = [{"path": raw, "error": f"more than {MAX_LOCAL_PATHS} at once"} for raw in paths[MAX_LOCAL_PATHS:]]
+            for raw in paths[:MAX_LOCAL_PATHS]:
                 source = Path(raw)
                 try:
                     if not source.is_absolute():

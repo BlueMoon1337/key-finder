@@ -153,13 +153,14 @@ export function Transpose() {
       return
     }
     setBusy(e.key)
+    const at = speed // the slider can move while it's made: this is the speed it's made at
     try {
-      const res = await fetch(apiUrl(transposePath(e.item.id, e.semitones, speed, 'mp3')))
+      const res = await fetch(apiUrl(transposePath(e.item.id, e.semitones, at, 'mp3')))
       if (res.status === 404) throw new Error(GONE)
       if (!res.ok) throw new Error(`Couldn’t make the preview (${res.status})`)
       if (preview) URL.revokeObjectURL(preview.url)
       const url = URL.createObjectURL(await res.blob())
-      setPreview({ key: e.key, url, semitones: e.semitones, speed })
+      setPreview({ key: e.key, url, semitones: e.semitones, speed: at })
       window.setTimeout(() => void player.current?.play(), 50)
     } catch (err) {
       toast(errorMessage(err), true)

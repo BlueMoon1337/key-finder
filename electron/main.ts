@@ -25,6 +25,8 @@ import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import type { ImportSource, MenuCommand } from '../src/platform/types'
 import { Engine } from './engine'
+import { engineRequest } from './engine-request'
+import { cleanName } from './names'
 import * as share from './share'
 import * as packages from './packages'
 import * as updates from './updates'
@@ -113,16 +115,14 @@ async function proxyToEngine(req: Request, url: URL, cors: Record<string, string
   }
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
   try {
-    // Node's fetch, not Chromium's: a system proxy must never see the engine's token.
-    const res = await fetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, {
+    // Straight to the engine, not through Chromium: a system proxy must never see its token.
+    const res = await engineRequest(port, `${url.pathname}${url.search}`, {
       method: req.method,
       headers,
-      body: hasBody ? await req.arrayBuffer() : undefined,
+      body: hasBody ? new Uint8Array(await req.arrayBuffer()) : undefined,
     })
     const out = new Headers(cors)
-    res.headers.forEach((v, k) => {
-      if (!['content-encoding', 'transfer-encoding', 'connection'].includes(k)) out.set(k, v)
-    })
+    res.headers.forEach((v, k) => out.set(k, v))
     return new Response(res.body, { status: res.status, headers: out })
   } catch (e) {
     return Response.json({ detail: `The engine didn’t answer: ${(e as Error).message}` }, { status: 502, headers: cors })
@@ -383,13 +383,10 @@ function pickOptions(source: ImportSource): Electron.OpenDialogOptions {
 /** What saveFromApi may save: a song's export or stem, or a transposed file. */
 const SAVABLE = /^\/api\/(songs\/[0-9a-f]{32}\/(export|stems\/[a-z0-9_-]+)|transpose\/[0-9a-f]{32}\/render)(\?[^#]*)?$/
 
-const cleanName = (name: unknown, fallback: string) =>
-  typeof name === 'string' && name.trim() ? name.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 180) : fallback
-
 /** Fetches what the engine makes at ``apiPath`` into ``filePath`` (via a .partial file). */
 async function download(apiPath: string, filePath: string) {
   const port = await engine.ready()
-  const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, { headers: { 'X-KeyFinder-Token': engine.token } })
+  const res = await engineRequest(port, apiPath, { headers: { 'X-KeyFinder-Token': engine.token } })
   if (!res.ok || !res.body) {
     let detail = `${res.status}`
     try {

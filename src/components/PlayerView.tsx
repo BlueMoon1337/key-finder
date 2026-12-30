@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type BeatMap, type Chord, type ChordLevel, type ExportOptions, type Song, coverUrl, editSong, exportPath, getSong, playerPackageName, saveFromApi } from '../api'
 import { STEM_KINDS, beatInBar, stemName, beatIndexAt, camelot, chordIndexAt, chordLabel, formatTime, keyName, keySectionAt, keyUsesFlats, orderStems, relativeKey } from '../music'
-import { MAX_SPEED, MIN_SPEED, playback } from '../playback'
+import { MAX_SPEED, MIN_LOOP, MIN_SPEED, playback } from '../playback'
 import { errorMessage, loadSong, navigate, refreshLibrary, toast, updateSettings, useApp } from '../store'
 import { LyricsPanel } from './Lyrics'
 import { SongChords } from './SongChords'
@@ -395,9 +395,12 @@ function NowPlaying({ song, chords, semitones, flatsAt }: { song: Song; chords: 
           if (!d) return
           if (d.moved) {
             const { a: la, b: lb } = playback.state.loop
-            const start = playback.snapToBeat(la!)
-            playback.setLoop({ a: start, b: playback.snapToBeat(lb!), on: true })
-            playback.seek(start)
+            if (la === null || lb === null) return playback.seek(d.start) // too short to loop
+            const snapped = { a: playback.snapToBeat(la), b: playback.snapToBeat(lb) }
+            // Both ends near one beat would leave nothing between them: then they stay as drawn.
+            const next = snapped.b - snapped.a < MIN_LOOP ? { a: la, b: lb } : snapped
+            playback.setLoop({ ...next, on: true })
+            playback.seek(next.a)
           } else playback.seek(d.start)
         }}
       />

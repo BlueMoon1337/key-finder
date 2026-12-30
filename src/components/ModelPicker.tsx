@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Backend, ImportOptions, SeparationMode } from '../api'
 import { type Settings, extraStems, importOptionsFrom, updateSettings, useApp } from '../store'
+import { onCancel } from './Ask'
 import { Switch } from './Switch'
 
 /**
@@ -29,6 +30,11 @@ export function chooseModel(what: string): Promise<ImportOptions | null> {
     pending?.resolve(null)
     setPending({ what, seq: ++seq, resolve })
   })
+}
+
+/** Says what the open question is about anew, as more is added to it. */
+export function renameQuestion(what: string) {
+  if (pending) setPending({ ...pending, what })
 }
 
 export const isChoosingModel = () => pending !== null
@@ -78,7 +84,7 @@ function ModelPicker({ ask }: { ask: Pending }) {
   ]
 
   const answer = (add: boolean) => {
-    if (pending === ask) setPending(null)
+    if (pending?.seq === ask.seq) setPending(null)
     if (!add) return ask.resolve(null)
     // Standard is "auto", as in Profile: Demucs, or the fast separator if Demucs can't be had
     // (offline the first time). The choice becomes the default, and maybe stops the question.
@@ -91,7 +97,7 @@ function ModelPicker({ ask }: { ask: Pending }) {
     addRef.current?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') answer(false)
-      else if (e.key === 'Enter' && !e.isComposing && !(e.target instanceof HTMLSelectElement)) answer(true)
+      else if (e.key === 'Enter' && !e.isComposing && !(e.target instanceof HTMLSelectElement)) answer(!onCancel(e))
       else return
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -161,7 +167,7 @@ function ModelPicker({ ask }: { ask: Pending }) {
 
         <div className="dialog-actions">
           <span className="dialog-actions-spacer" />
-          <button onClick={() => answer(false)}>Cancel</button>
+          <button data-cancel onClick={() => answer(false)}>Cancel</button>
           <button ref={addRef} className="primary" onClick={() => answer(true)}>
             Add
           </button>

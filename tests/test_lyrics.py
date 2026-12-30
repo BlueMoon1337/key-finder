@@ -167,7 +167,9 @@ def test_the_api_finds_edits_and_finds_again(tmp_path, monkeypatch):
 
         assert client.post(f"/api/songs/{song_id}/lyrics", json={"mode": "online"}).status_code == 202
         song = client.get(f"/api/songs/{song_id}").json()
-        assert song["lyrics_status"] == "none" and song["lyrics"] is None and len(asked) == 1  # online: no Whisper
+        # Nothing was found this time: the corrected lyrics stay, and the song says why.
+        assert song["lyrics_status"] == "ready" and song["lyrics"] == fixed and len(asked) == 1  # online: no Whisper
+        assert "LRCLIB couldn’t be reached" in song["lyrics_note"] and "kept" in song["lyrics_note"]
 
         off = client.post("/api/songs", files={"file": ("Quiet.wav", path.read_bytes(), "audio/wav")},
                           data={"mode": "none", "lyrics": "off"}).json()
